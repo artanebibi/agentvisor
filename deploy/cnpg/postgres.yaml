@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agentvisor
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: postgres
+  namespace: agentvisor
+spec:
+  instances: 1
+  enablePDB: false
+  storage:
+    size: 2Gi
+  bootstrap:
+    initdb:
+      database: agentvisor
+      owner: agentvisor
+  affinity:
+    nodeSelector:
+      agentvisor.dev/pool: infra

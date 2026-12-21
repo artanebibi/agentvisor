@@ -1,0 +1,63 @@
+CLUSTER    := agentvisor
+CNPG_CHART := 0.30.0
+KPS_CHART  := 96.9.1
+
+IMAGES     := agents/pipeline=pipeline-agent mocks/source-api=source-api mocks/sink-api=sink-api operator=operator
+
+export KUBECONFIG := $(CURDIR)/.kube/config
+ifeq ($(OS),Windows_NT)
+  SHELL := C:/PROGRA~1/Git/bin/bash.exe
+  export PATH := $(CURDIR)/.tools/bin;$(PATH);$(LOCALAPPDATA)/Kiri/bin
+else
+  SHELL := bash
+  export PATH := $(CURDIR)/.tools/bin:$(PATH)
+endif
+.SHELLFLAGS := -eu -o pipefail -c
+
+.PHONY: help cluster stop start clean images deploy postgres monitoring grafana
+
+help:
+	@echo "targets: cluster stop start clean images deploy postgres monitoring grafana"
+
+cluster:
+	@mkdir -p .kube
+	kind create cluster --config deploy/kind/cluster.yaml --wait 120s
+	kubectl wait --for=condition=Ready nodes --all --timeout=120s
+
+stop:
+	docker stop $$(kind get nodes --name $(CLUSTER))
+
+start:
+	docker start $$(kind get nodes --name $(CLUSTER) | sort)
+	@for i in $$(seq 60); do kubectl get nodes >/dev/null 2>&1 && break; [ $$i -lt 60 ] || { echo "API server did not come back"; exit 1; }; sleep 2; done
+	kubectl wait --for=condition=Ready nodes --all --timeout=120s
+
+clean:
+	kind delete cluster --name $(CLUSTER)
+
+images:
+	@for entry in $(IMAGES); do \
+	  dir=$${entry%%=*}; image=agentvisor/$${entry##*=}:dev; \
+	  if [ ! -f $$dir/Dockerfile ]; then echo "skip $$image: no $$dir/Dockerfile yet"; continue; fi; \
+	  docker build -t $$image $$dir; \
+	  kind load docker-image $$image --name $(CLUSTER); \
+	done
+
+deploy: postgres monitoring
+
+postgres:
+	helm upgrade --install cnpg cloudnative-pg --repo https://cloudnative-pg.github.io/charts \
+	  --version $(CNPG_CHART) -n cnpg-system --create-namespace \
+	  -f deploy/cnpg/operator-values.yaml --wait --timeout 5m
+	@for i in 1 2 3 4 5 6; do kubectl apply -f deploy/cnpg/postgres.yaml && break; [ $$i -lt 6 ] || exit 1; sleep 5; done
+	kubectl wait --for=condition=Ready cluster/postgres -n agentvisor --timeout=300s
+
+monitoring:
+	helm upgrade --install monitoring kube-prometheus-stack --repo https://prometheus-community.github.io/helm-charts \
+	  --version $(KPS_CHART) -n monitoring --create-namespace \
+	  -f deploy/observability/kube-prometheus-stack-values.yaml --wait --timeout 5m
+	kubectl wait --for=condition=Available prometheus --all -n monitoring --timeout=300s
+
+grafana:
+	@echo "user: admin  password: $$(kubectl get secret monitoring-grafana -n monitoring -o jsonpath='{.data.admin-password}' | base64 -d)"
+	kubectl port-forward -n monitoring svc/monitoring-grafana 3000:80
