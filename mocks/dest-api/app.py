@@ -15,10 +15,12 @@ def create_app(honour_keys: bool = False, delay_seconds: float = 0.0) -> FastAPI
     counts = {"received": 0, "applied": 0, "duplicates": 0, "replayed": 0}
     applied_ids: set[str] = set()
     seen_keys: set[str] = set()
+    held_write, held_seconds = 0, 0.0
 
     @app.post("/write")
     async def write(body: Write, idempotency_key: str | None = Header(default=None)):
         counts["received"] += 1
+        delay = held_seconds if counts["received"] == held_write else delay_seconds
         replayed = honour_keys and idempotency_key in seen_keys
         if replayed:
             counts["replayed"] += 1
@@ -29,7 +31,7 @@ def create_app(honour_keys: bool = False, delay_seconds: float = 0.0) -> FastAPI
             applied_ids.add(body.write_id)
             if idempotency_key is not None:
                 seen_keys.add(idempotency_key)
-        await asyncio.sleep(delay_seconds)
+        await asyncio.sleep(delay)
         return {"write_id": body.write_id, "replayed": replayed}
 
     @app.get("/stats")
@@ -37,7 +39,9 @@ def create_app(honour_keys: bool = False, delay_seconds: float = 0.0) -> FastAPI
         return counts
 
     @app.post("/reset")
-    async def reset():
+    async def reset(hold_write: int = 0, hold_seconds: float = 0.0):
+        nonlocal held_write, held_seconds
+        held_write, held_seconds = hold_write, hold_seconds
         for name in counts:
             counts[name] = 0
         applied_ids.clear()

@@ -24,8 +24,6 @@ spec:
           env:
             - name: HONOUR_IDEMPOTENCY_KEY
               value: "false"
-            - name: RESPONSE_DELAY_SECONDS
-              value: "0.5"
           ports:
             - containerPort: 8080
           readinessProbe:

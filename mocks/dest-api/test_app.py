@@ -1,3 +1,5 @@
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -74,3 +76,22 @@ def test_reset_forgets_everything(keyed_client):
 def test_invalid_write_is_rejected_and_not_counted(client):
     assert client.post("/write", json={"records": []}).status_code == 422
     assert stats(client)["received"] == 0
+
+
+def test_only_the_held_write_is_slow(client):
+    client.post("/reset", params={"hold_write": 2, "hold_seconds": 0.3})
+    durations = []
+    for write_id in ("batch-1", "batch-2", "batch-3"):
+        start = time.monotonic()
+        send(client, write_id)
+        durations.append(time.monotonic() - start)
+    assert durations[1] >= 0.29
+    assert max(durations[0], durations[2]) < 0.2
+
+
+def test_plain_reset_clears_the_hold(client):
+    client.post("/reset", params={"hold_write": 1, "hold_seconds": 5})
+    client.post("/reset")
+    start = time.monotonic()
+    send(client, "batch-1")
+    assert time.monotonic() - start < 1
