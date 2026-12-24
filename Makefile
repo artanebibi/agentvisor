@@ -14,10 +14,10 @@ else
 endif
 .SHELLFLAGS := -eu -o pipefail -c
 
-.PHONY: help cluster stop start clean images deploy postgres monitoring grafana
+.PHONY: help cluster stop start clean images mocks deploy postgres monitoring grafana
 
 help:
-	@echo "targets: cluster stop start clean images deploy postgres monitoring grafana"
+	@echo "targets: cluster stop start clean images mocks deploy postgres monitoring grafana"
 
 cluster:
 	@mkdir -p .kube
@@ -39,7 +39,7 @@ images:
 	@for entry in $(IMAGES); do \
 	  dir=$${entry%%=*}; image=agentvisor/$${entry##*=}:dev; \
 	  if [ ! -f $$dir/Dockerfile ]; then echo "skip $$image: no $$dir/Dockerfile yet"; continue; fi; \
-	  docker build -t $$image $$dir; \
+	  docker build -t $$image --build-context sdk=sdk/python $$dir; \
 	  kind load docker-image $$image --name $(CLUSTER); \
 	done
 
@@ -61,3 +61,9 @@ monitoring:
 grafana:
 	@echo "user: admin  password: $$(kubectl get secret monitoring-grafana -n monitoring -o jsonpath='{.data.admin-password}' | base64 -d)"
 	kubectl port-forward -n monitoring svc/monitoring-grafana 3000:80
+
+mocks:
+	kubectl apply -f deploy/mocks
+	kubectl rollout restart deployment/source-api deployment/dest-api -n agentvisor
+	kubectl rollout status deployment/source-api -n agentvisor --timeout=120s
+	kubectl rollout status deployment/dest-api -n agentvisor --timeout=120s

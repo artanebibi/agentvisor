@@ -1,0 +1,47 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dest-api
+  namespace: agentvisor
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: dest-api
+  template:
+    metadata:
+      labels:
+        app: dest-api
+    spec:
+      nodeSelector:
+        agentvisor.dev/pool: infra
+      containers:
+        - name: dest-api
+          image: agentvisor/dest-api:dev
+          imagePullPolicy: Never
+          env:
+            - name: HONOUR_IDEMPOTENCY_KEY
+              value: "false"
+            - name: RESPONSE_DELAY_SECONDS
+              value: "0.5"
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dest-api
+  namespace: agentvisor
+spec:
+  selector:
+    app: dest-api
+  ports:
+    - port: 80
+      targetPort: 8080
