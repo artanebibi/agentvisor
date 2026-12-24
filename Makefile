@@ -2,7 +2,7 @@ CLUSTER    := agentvisor
 CNPG_CHART := 0.30.0
 KPS_CHART  := 96.9.1
 
-IMAGES     := agents/pipeline=pipeline-agent mocks/source-api=source-api mocks/sink-api=sink-api operator=operator
+IMAGES     := agents/pipeline=pipeline-agent mocks/source-api=source-api mocks/dest-api=dest-api operator=operator
 
 export KUBECONFIG := $(CURDIR)/.kube/config
 ifeq ($(OS),Windows_NT)

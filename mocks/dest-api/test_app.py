@@ -1,0 +1,76 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from app import create_app
+
+
+def send(client, write_id, key=None):
+    headers = {"Idempotency-Key": key} if key else {}
+    response = client.post(
+        "/write", json={"write_id": write_id, "records": [{"id": 1}]}, headers=headers
+    )
+    assert response.status_code == 200
+    return response.json()
+
+
+def stats(client):
+    return client.get("/stats").json()
+
+
+@pytest.fixture
+def client():
+    return TestClient(create_app())
+
+
+@pytest.fixture
+def keyed_client():
+    return TestClient(create_app(honour_keys=True))
+
+
+def test_different_writes_are_not_duplicates(client):
+    send(client, "batch-1")
+    send(client, "batch-2")
+    assert stats(client) == {"received": 2, "applied": 2, "duplicates": 0, "replayed": 0}
+
+
+def test_repeated_write_is_a_duplicate(client):
+    send(client, "batch-1")
+    send(client, "batch-1")
+    assert stats(client) == {"received": 2, "applied": 2, "duplicates": 1, "replayed": 0}
+
+
+def test_key_is_ignored_by_default(client):
+    send(client, "batch-1", key="k1")
+    send(client, "batch-1", key="k1")
+    assert stats(client)["duplicates"] == 1
+
+
+def test_honoured_key_applies_the_write_once(keyed_client):
+    assert send(keyed_client, "batch-1", key="k1")["replayed"] is False
+    assert send(keyed_client, "batch-1", key="k1")["replayed"] is True
+    assert stats(keyed_client) == {"received": 2, "applied": 1, "duplicates": 0, "replayed": 1}
+
+
+def test_new_key_for_the_same_write_is_a_duplicate(keyed_client):
+    send(keyed_client, "batch-1", key="k1")
+    send(keyed_client, "batch-1", key="k2")
+    assert stats(keyed_client)["duplicates"] == 1
+
+
+def test_missing_key_is_never_replayed(keyed_client):
+    send(keyed_client, "batch-1")
+    send(keyed_client, "batch-1")
+    assert stats(keyed_client) == {"received": 2, "applied": 2, "duplicates": 1, "replayed": 0}
+
+
+def test_reset_forgets_everything(keyed_client):
+    send(keyed_client, "batch-1", key="k1")
+    keyed_client.post("/reset")
+    assert stats(keyed_client) == {"received": 0, "applied": 0, "duplicates": 0, "replayed": 0}
+    send(keyed_client, "batch-1", key="k1")
+    assert stats(keyed_client) == {"received": 1, "applied": 1, "duplicates": 0, "replayed": 0}
+
+
+def test_invalid_write_is_rejected_and_not_counted(client):
+    assert client.post("/write", json={"records": []}).status_code == 422
+    assert stats(client)["received"] == 0

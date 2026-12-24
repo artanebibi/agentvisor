@@ -27,7 +27,7 @@ Out of scope for Phase 1: other clusters, other model providers, other framework
 | State store | PostgreSQL via the CloudNativePG operator |
 | Pause signal | Operator calls an HTTP endpoint exposed by the helper library inside the agent pod |
 | Tool calls | Python decorator around each tool, in the agent's own process |
-| Demo agent | A data processing pipeline: fetch records, transform them, write them to a sink |
+| Demo agent | A data processing pipeline: fetch records, transform them, write them to a destination |
 | Local cluster | kind with 1 control-plane node and 3 workers, on the Docker-compatible runtime already installed (Docker Desktop alternative) |
 | Repository | One new monorepo |
 | Observability | Prometheus, Grafana and OpenTelemetry, inside Phase 1 |
@@ -47,7 +47,7 @@ Out of scope for Phase 1: other clusters, other model providers, other framework
 3. **Pipeline agent** (Python, LangGraph). The demo workload.
 4. **Mock services**:
    - `source-api` serves N records in pages;
-   - `sink-api` accepts writes and counts every write it receives, including duplicates. It optionally honours an `Idempotency-Key` header, so both kinds of tool can be tested.
+   - `dest-api` accepts writes and counts every write it receives, including duplicates. It optionally honours an `Idempotency-Key` header, so both kinds of tool can be tested.
 5. **Mock LLM**. Deterministic; the same prompt always gives the same reply. It can add artificial latency so steps take a while.
 6. **PostgreSQL** (CloudNativePG cluster). Holds LangGraph checkpoints, the ownership table, the tool journal and the LLM journal.
 
@@ -64,7 +64,7 @@ spec:
   image: agentvisor/pipeline-agent:dev
   input:                      # free-form, passed to the agent as JSON
     source: http://source-api/records
-    sink: http://sink-api/write
+    dest: http://dest-api/write
     batches: 40
   controlPort: 8090
   pauseDeadlineSeconds: 60    # max time to reach a clean step after /pause
@@ -156,7 +156,7 @@ agentvisor/
   sdk/python/agentvisor_sdk/   # helper library + mock LLM + unit tests
   agents/pipeline/          # demo LangGraph agent and its Dockerfile
   mocks/source-api/
-  mocks/sink-api/
+  mocks/dest-api/
   deploy/
     kind/cluster.yaml       # 1 control plane + 3 workers
     cnpg/                   # Postgres cluster manifest
@@ -178,12 +178,12 @@ agentvisor/
 **Done when:** all 4 nodes are Ready, Postgres accepts connections from a test pod, Grafana opens, and stopping and starting a worker container works.
 
 ### M1. Demo pipeline agent and the problem, shown without agentvisor
-- Build `source-api` and `sink-api` (with the `/stats` counters).
+- Build `source-api` and `dest-api` (with the `/stats` counters).
 - Build the mock LLM.
 - Build the pipeline agent with plain LangGraph and the standard Postgres checkpointer. Each batch takes a few steps: fetch, transform (LLM call), write. Run it as a plain pod.
 - Kill the pod mid-run and restart it with the same thread ID.
 
-**Done when:** a script shows the baseline problem in numbers: duplicate writes at the sink and the re-run step. Keep this as the baseline for M8.
+**Done when:** a script shows the baseline problem in numbers: duplicate writes at the destination and the re-run step. Keep this as the baseline for M8.
 
 ### M2. Helper library (`agentvisor-sdk`)
 - Fenced checkpointer: a subclass or wrapper of the LangGraph Postgres checkpointer that runs the epoch check in the same transaction as each write.
@@ -208,7 +208,7 @@ Run against a real Postgres (testcontainers or the kind one).
 - Eviction webhook with the 429-then-allow behaviour, plus the Pausing, Paused and Resuming states in the controller.
 - First, check in a small test that `kubectl drain` really retries when a webhook denies with 429. If it does not, fall back to a per-task PodDisruptionBudget that the operator removes after the pause, and record that decision in `docs/`.
 
-**Done when:** `kubectl drain` on the agent's node during a run moves the task to another node. The run finishes, with no lost completed step and zero duplicate writes at the sink.
+**Done when:** `kubectl drain` on the agent's node during a run moves the task to another node. The run finishes, with no lost completed step and zero duplicate writes at the destination.
 
 ### M5. Unplanned failures and fencing
 - Lost state, fast replacement on pod loss and on node NotReady.
@@ -226,7 +226,7 @@ Run against a real Postgres (testcontainers or the kind one).
 - **Metrics:**
   - operator: `agentvisor_handover_duration_seconds` (pause request to first step on the new pod), `agentvisor_pause_latency_seconds`, `agentvisor_moves_total{reason}`, `agentvisor_tasks{phase}`;
   - library: `agentvisor_steps_total`, `agentvisor_steps_rerun_total`, `agentvisor_tool_replayed_total`, `agentvisor_stale_writes_rejected_total`;
-  - sink: `writes_total`, `duplicate_writes_total`.
+  - destination: `writes_total`, `duplicate_writes_total`.
 - **OpenTelemetry:** one span per step and per tool call, and one trace per AgentTask across all its pods.
 - One Grafana dashboard.
 
