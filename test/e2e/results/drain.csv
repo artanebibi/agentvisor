@@ -1,0 +1,2 @@
+drain_ok,changed_node,moves,steps_done,steps_rerun,writes_received,duplicate_writes,drain_seconds
+True,True,1,1200,0,400,0,5.4

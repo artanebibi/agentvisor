@@ -1,0 +1,19 @@
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: selfsigned
+  namespace: system
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: webhook
+  namespace: system
+spec:
+  secretName: webhook-tls
+  dnsNames:
+  - agentvisor-webhook.agentvisor-system.svc
+  issuerRef:
+    name: agentvisor-selfsigned

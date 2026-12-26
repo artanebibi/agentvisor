@@ -52,9 +52,10 @@ func main() {
 		GetAgentStatus: agent.GetStatus,
 		PauseAgent:     agent.Pause,
 	}).SetupWithManager(mgr), "cannot create the AgentTask controller")
+	(&controller.EvictionHandler{Reader: mgr.GetAPIReader(), Writer: mgr.GetClient()}).Register(mgr.GetWebhookServer())
 	// +kubebuilder:scaffold:builder
 
 	fail(mgr.AddHealthzCheck("healthz", healthz.Ping), "cannot add the health check")
-	fail(mgr.AddReadyzCheck("readyz", healthz.Ping), "cannot add the ready check")
+	fail(mgr.AddReadyzCheck("readyz", mgr.GetWebhookServer().StartedChecker()), "cannot add the ready check")
 	fail(mgr.Start(ctrl.SetupSignalHandler()), "the manager stopped")
 }

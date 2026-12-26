@@ -1,0 +1,4 @@
+resources:
+- webhook.yaml
+- certificate.yaml
+- service.yaml

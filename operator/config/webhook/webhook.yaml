@@ -1,0 +1,30 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: eviction
+  annotations:
+    cert-manager.io/inject-ca-from: agentvisor-system/agentvisor-webhook
+webhooks:
+- name: eviction.agents.agentvisor.dev
+  admissionReviewVersions:
+  - v1
+  sideEffects: NoneOnDryRun
+  failurePolicy: Fail
+  timeoutSeconds: 5
+  clientConfig:
+    service:
+      name: webhook
+      namespace: system
+      path: /evict
+  rules:
+  - apiGroups:
+    - ""
+    apiVersions:
+    - v1
+    operations:
+    - CREATE
+    resources:
+    - pods/eviction
+  matchConditions:
+  - name: named-like-an-agent-pod
+    expression: request.name.matches('-e[0-9]+$')
