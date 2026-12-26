@@ -2,13 +2,14 @@ import functools
 import hashlib
 import inspect
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, message_to_dict, messages_from_dict
 from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.runnables import Runnable
 
 from agentvisor_sdk.errors import UncertainToolCall
 from agentvisor_sdk.log import log
@@ -75,17 +76,23 @@ def agentvisor_tool(idempotent: bool = False, uses_idempotency_key: bool = False
             session.write(FINISH_TOOL, ("completed", result, None, *key))
             return json.loads(result)
 
+        visible = [p for name, p in signature.parameters.items() if name != "idempotency_key"]
+        call.__signature__ = signature.replace(parameters=visible)
+        call.__annotations__ = {k: v for k, v in tool.__annotations__.items() if k != "idempotency_key"}
         return call
 
     return decorate
 
 
 class JournaledChatModel(BaseChatModel):
-    inner: BaseChatModel
+    inner: Runnable
 
     @property
     def _llm_type(self) -> str:
-        return f"agentvisor-journaled-{self.inner._llm_type}"
+        return "agentvisor-journaled"
+
+    def bind_tools(self, tools: Sequence, **kwargs: Any) -> Runnable:
+        return JournaledChatModel(inner=self.inner.bind_tools(tools, **kwargs))
 
     def _generate(
         self,
