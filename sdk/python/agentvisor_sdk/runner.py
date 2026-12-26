@@ -85,8 +85,8 @@ def _run(session: Session, control: Control, build_graph, initial_state, recursi
         if not snapshot.values:
             log("started", task_id=session.task_id, epoch=session.epoch)
             graph.invoke(initial_state, config, durability="sync", control=control.run_control)
-        elif snapshot.next:
-            log("resumed", task_id=session.task_id, epoch=session.epoch, node=snapshot.next[0])
+        elif snapshot.tasks:
+            log("resumed", task_id=session.task_id, epoch=session.epoch, node=snapshot.tasks[0].name)
             graph.invoke(None, config, durability="sync", control=control.run_control)
     except GraphDrained:
         control.set(state="paused", step_abandoned=False)

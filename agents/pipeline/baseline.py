@@ -30,7 +30,7 @@ def run_graph(graph, task_id: str, initial_state: dict) -> None:
     if not snapshot.values:
         log("started", task_id=task_id)
         graph.invoke(initial_state, config, durability="sync")
-    elif snapshot.next:
-        log("resumed", task_id=task_id, node=snapshot.next[0])
+    elif snapshot.tasks:
+        log("resumed", task_id=task_id, node=snapshot.tasks[0].name)
         graph.invoke(None, config, durability="sync")
     log("finished", task_id=task_id)
