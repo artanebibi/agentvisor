@@ -14,10 +14,10 @@ else
 endif
 .SHELLFLAGS := -eu -o pipefail -c
 
-.PHONY: help cluster stop start clean images mocks baseline deploy postgres monitoring grafana
+.PHONY: help cluster stop start clean images mocks pod-kill test test-sdk test-pipeline test-mocks deploy postgres monitoring grafana
 
 help:
-	@echo "targets: cluster stop start clean images mocks baseline deploy postgres monitoring grafana"
+	@echo "targets: cluster stop start clean images mocks pod-kill test deploy postgres monitoring grafana"
 
 cluster:
 	@mkdir -p .kube
@@ -68,5 +68,17 @@ mocks:
 	kubectl rollout status deployment/source-api -n agentvisor --timeout=120s
 	kubectl rollout status deployment/dest-api -n agentvisor --timeout=120s
 
-baseline:
-	uv run --no-project --python 3.12 test/e2e/baseline.py
+pod-kill:
+	uv run --no-project --python 3.12 test/e2e/pod_kill.py
+
+test: test-sdk test-pipeline test-mocks
+
+test-sdk:
+	cd sdk/python && uv run pytest -q
+
+test-pipeline:
+	cd agents/pipeline && uv run pytest -q
+
+test-mocks:
+	cd mocks/dest-api && uv run pytest -q
+	cd mocks/source-api && uv run pytest -q

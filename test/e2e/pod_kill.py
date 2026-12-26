@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-RESULTS = Path(__file__).parent / "results" / "baseline.csv"
+RESULTS = Path(__file__).parent / "results" / "pod_kill.csv"
 NAMESPACE = "agentvisor"
 DEST = f"/api/v1/namespaces/{NAMESPACE}/services/dest-api:80/proxy"
 BATCHES = 40
@@ -34,18 +34,23 @@ def reset_dest(hold_write=0, hold_seconds=0):
 
 
 class AgentPod:
-    def __init__(self, name, task_id):
-        self.name = name
-        manifest = kubectl("create", "--dry-run=client", "-o", "json", "-f", str(ROOT / "deploy/baseline/agent-pod.yaml"))
+    def __init__(self, mode, task_id, epoch):
+        self.name = f"{task_id}-e{epoch}"
+        manifest = kubectl("create", "--dry-run=client", "-o", "json", "-f", str(ROOT / "deploy/agent/pipeline-pod.yaml"))
         pod = json.loads(manifest)
-        pod["metadata"]["name"] = name
-        settings = {"TASK_ID": task_id, "BATCHES": str(BATCHES)}
+        pod["metadata"]["name"] = self.name
+        settings = {
+            "AGENTVISOR_TASK_ID": task_id,
+            "AGENTVISOR_EPOCH": str(epoch),
+            "AGENT_MODE": mode,
+            "BATCHES": str(BATCHES),
+        }
         for env in pod["spec"]["containers"][0]["env"]:
             if env["name"] in settings:
                 env["value"] = settings[env["name"]]
         kubectl("create", "-f", "-", stdin=json.dumps(pod))
         self.logs = subprocess.Popen(
-            ["kubectl", "-n", NAMESPACE, "logs", "-f", name, "--pod-running-timeout=60s"],
+            ["kubectl", "-n", NAMESPACE, "logs", "-f", self.name, "--pod-running-timeout=60s"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
 
@@ -59,13 +64,13 @@ class AgentPod:
         return [json.loads(line) for line in output.splitlines() if line.startswith("{")]
 
 
-def run(mode, run_id):
-    task_id = f"baseline-{run_id}-{mode}"
-    reset_dest(KILL_AT_WRITE, HOLD_SECONDS) if mode == "killed" else reset_dest()
+def run(mode, scenario, run_id):
+    task_id = f"{mode}-{run_id}-{scenario}"
+    reset_dest(KILL_AT_WRITE, HOLD_SECONDS) if scenario == "killed" else reset_dest()
     start = time.monotonic()
-    pod = AgentPod(f"{task_id}-1", task_id)
+    pod = AgentPod(mode, task_id, epoch=1)
     events = []
-    if mode == "killed":
+    if scenario == "killed":
         deadline = time.monotonic() + 90
         while dest_stats()["received"] < KILL_AT_WRITE:
             if time.monotonic() > deadline:
@@ -73,7 +78,7 @@ def run(mode, run_id):
             time.sleep(0.2)
         pod.force_delete()
         events += pod.wait_until_stopped()
-        pod = AgentPod(f"{task_id}-2", task_id)
+        pod = AgentPod(mode, task_id, epoch=2)
     events += pod.wait_until_stopped()
     seconds = time.monotonic() - start
 
@@ -82,12 +87,14 @@ def run(mode, run_id):
     kubectl("delete", "pod", pod.name)
     return {
         "mode": mode,
+        "scenario": scenario,
         "finished": any(e["event"] == "finished" for e in events),
         "steps_done": len(steps),
         "steps_rerun": sum(steps.values()) - len(steps),
         "writes_received": stats["received"],
+        "writes_replayed": stats["replayed"],
         "duplicate_writes": stats["duplicates"],
-        "restarts": int(mode == "killed"),
+        "restarts": int(scenario == "killed"),
         "seconds": round(seconds, 1),
     }
 
@@ -99,9 +106,10 @@ def main():
 
     run_id = int(time.time())
     rows = []
-    for mode in ("clean", "killed"):
-        print(f"running: {mode}", flush=True)
-        rows.append(run(mode, run_id))
+    for mode in ("baseline", "agentvisor"):
+        for scenario in ("clean", "killed"):
+            print(f"running: {mode}, {scenario}", flush=True)
+            rows.append(run(mode, scenario, run_id))
 
     RESULTS.parent.mkdir(exist_ok=True)
     with RESULTS.open("w", newline="") as file:
@@ -111,17 +119,17 @@ def main():
 
     print()
     for column in rows[0]:
-        print(f"{column:<18}" + "".join(f"{str(row[column]):>10}" for row in rows))
+        print(f"{column:<18}" + "".join(f"{str(row[column]):>12}" for row in rows))
     print(f"\nsaved to {RESULTS.relative_to(ROOT).as_posix()}")
 
-    clean, killed = rows
+    duplicates = {(row["mode"], row["scenario"]): row["duplicate_writes"] for row in rows}
     shown = (
         all(row["finished"] and row["steps_done"] == BATCHES * 3 for row in rows)
-        and clean["duplicate_writes"] == clean["steps_rerun"] == 0
-        and killed["duplicate_writes"] >= 1
-        and killed["steps_rerun"] >= 1
+        and duplicates["baseline", "clean"] == 0
+        and duplicates["baseline", "killed"] >= 1
+        and duplicates["agentvisor", "clean"] == duplicates["agentvisor", "killed"] == 0
     )
-    print("baseline problem shown" if shown else "UNEXPECTED RESULT")
+    print("agentvisor prevents the duplicate" if shown else "UNEXPECTED RESULT")
     sys.exit(0 if shown else 1)
 
 

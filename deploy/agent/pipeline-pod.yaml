@@ -1,10 +1,10 @@
 apiVersion: v1
 kind: Pod
 metadata:
-  name: pipeline-baseline
+  name: pipeline-agent
   namespace: agentvisor
   labels:
-    app: pipeline-baseline
+    app: pipeline-agent
 spec:
   restartPolicy: Never
   nodeSelector:
@@ -14,8 +14,12 @@ spec:
       image: agentvisor/pipeline-agent:dev
       imagePullPolicy: Never
       env:
-        - name: TASK_ID
-          value: pipeline-baseline
+        - name: AGENTVISOR_TASK_ID
+          value: pipeline-agent
+        - name: AGENTVISOR_EPOCH
+          value: "1"
+        - name: AGENT_MODE
+          value: agentvisor
         - name: BATCHES
           value: "40"
         - name: SOURCE_URL

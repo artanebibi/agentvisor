@@ -2,10 +2,9 @@ import json
 
 import httpx
 import pytest
-from agentvisor_sdk import MockChatModel
-from langgraph.checkpoint.memory import InMemorySaver
+from agentvisor_sdk.testing import postgres
 
-from pipeline import build_graph, run_or_resume
+import main
 
 BATCHES = 12
 
@@ -17,6 +16,7 @@ class Killed(BaseException):
 class FakeServices:
     def __init__(self):
         self.writes = []
+        self.keys = []
         self.fetches = []
         self.kill_after_write = None
 
@@ -26,6 +26,7 @@ class FakeServices:
             self.fetches.append(page)
             return httpx.Response(200, json={"records": [{"id": page}]})
         self.writes.append(json.loads(request.content))
+        self.keys.append(request.headers.get("Idempotency-Key"))
         if len(self.writes) == self.kill_after_write:
             raise Killed
         return httpx.Response(200, json={})
@@ -34,57 +35,76 @@ class FakeServices:
         return [write["write_id"] for write in self.writes]
 
 
+@pytest.fixture(scope="module")
+def database_url():
+    with postgres() as url:
+        yield url
+
+
 @pytest.fixture
 def services():
     return FakeServices()
 
 
-@pytest.fixture
-def run(services):
-    checkpointer = InMemorySaver()
+@pytest.fixture(params=["baseline", "agentvisor"])
+def mode(request):
+    return request.param
 
-    def _run(task_id="t1"):
-        with httpx.Client(transport=httpx.MockTransport(services)) as http:
-            graph = build_graph(
-                task_id=task_id,
-                batches=BATCHES,
-                batch_size=1,
-                source_url="http://source/records",
-                dest_url="http://dest/write",
-                http=http,
-                llm=MockChatModel(),
-                checkpointer=checkpointer,
-            )
-            run_or_resume(graph, task_id, BATCHES)
+
+@pytest.fixture
+def run(services, mode, monkeypatch, database_url, request):
+    client = httpx.Client
+    monkeypatch.setattr(main.httpx, "Client", lambda **_: client(transport=httpx.MockTransport(services)))
+
+    def _run(epoch=1, task=""):
+        settings = {
+            "AGENT_MODE": mode,
+            "AGENTVISOR_TASK_ID": request.node.name + task,
+            "AGENTVISOR_EPOCH": epoch,
+            "AGENTVISOR_CONTROL_PORT": 0,
+            "DATABASE_URL": database_url,
+            "SOURCE_URL": "http://source/records",
+            "DEST_URL": "http://dest/write",
+            "BATCHES": BATCHES,
+            "BATCH_SIZE": 1,
+        }
+        for name, value in settings.items():
+            monkeypatch.setenv(name, str(value))
+        return main.main()
 
     return _run
 
 
 def test_clean_run_writes_every_batch_once(run, services):
-    run()
-    assert services.written_ids() == [f"t1/batch-{i}" for i in range(BATCHES)]
+    assert run() == 0
+    assert [i.rsplit("-", 1)[1] for i in services.written_ids()] == [str(i) for i in range(BATCHES)]
     assert services.writes[3]["records"][0]["id"] == 3
     assert services.writes[3]["records"][0]["summary"].startswith("mock-reply-")
 
 
-def test_kill_after_a_write_repeats_only_that_write_on_resume(run, services):
+def test_killed_write_is_repeated_and_only_agentvisor_sends_the_same_key(run, services, mode):
     services.kill_after_write = 5
     with pytest.raises(Killed):
         run()
-    run()
+    assert run(epoch=2) == 0
     ids = services.written_ids()
     assert len(ids) == BATCHES + 1
-    assert [i for i in set(ids) if ids.count(i) == 2] == ["t1/batch-4"]
+    assert ids[4] == ids[5]
     assert services.fetches == list(range(BATCHES))
+    if mode == "agentvisor":
+        assert services.keys[4] == services.keys[5]
+        assert len(set(services.keys)) == BATCHES
+    else:
+        assert set(services.keys) == {None}
 
 
 def test_finished_task_does_nothing_when_run_again(run, services):
     run()
-    run()
+    assert run(epoch=2) == 0
     assert len(services.writes) == BATCHES
 
 
 def test_tasks_do_not_share_progress(run, services):
-    run("t1")
-    run("t2")
+    run(task="a")
+    run(task="b")
     assert len(services.writes) == 2 * BATCHES

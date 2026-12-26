@@ -23,7 +23,7 @@ spec:
           imagePullPolicy: Never
           env:
             - name: HONOUR_IDEMPOTENCY_KEY
-              value: "false"
+              value: "true"
           ports:
             - containerPort: 8080
           readinessProbe:
