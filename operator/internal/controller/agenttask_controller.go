@@ -43,6 +43,7 @@ type AgentTaskReconciler struct {
 // +kubebuilder:rbac:groups=agents.agentvisor.dev,resources=agenttasks/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=agents.agentvisor.dev,resources=agenttasks/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
 
 func (r *AgentTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	task := &v1alpha1.AgentTask{}
@@ -103,6 +104,20 @@ func (r *AgentTaskReconciler) follow(ctx context.Context, task *v1alpha1.AgentTa
 		})
 	}
 
+	ended := pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
+	if !ended {
+		down, err := r.nodeIsDown(ctx, pod.Spec.NodeName)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if down {
+			return r.update(ctx, task, func() {
+				task.Status.NodeName = pod.Spec.NodeName
+				lose(task, "NodeNotReady", fmt.Sprintf("node %s is not ready", pod.Spec.NodeName))
+			})
+		}
+	}
+
 	var status *agent.Status
 	if pod.Status.Phase == corev1.PodRunning {
 		status = r.askAgent(ctx, task, pod)
@@ -128,6 +143,22 @@ func (r *AgentTaskReconciler) follow(ctx context.Context, task *v1alpha1.AgentTa
 			setPhase(task, task.Status.Phase, reason, message)
 		}
 	})
+}
+
+func (r *AgentTaskReconciler) nodeIsDown(ctx context.Context, name string) (bool, error) {
+	if name == "" {
+		return false, nil
+	}
+	node := &corev1.Node{}
+	if err := r.Get(ctx, client.ObjectKey{Name: name}, node); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	for _, condition := range node.Status.Conditions {
+		if condition.Type == corev1.NodeReady {
+			return condition.Status != corev1.ConditionTrue, nil
+		}
+	}
+	return false, nil
 }
 
 func moveReason(task *v1alpha1.AgentTask, pod *corev1.Pod) string {

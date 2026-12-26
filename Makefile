@@ -18,10 +18,10 @@ else
 endif
 .SHELLFLAGS := -eu -o pipefail -c
 
-.PHONY: help cluster stop start clean images mocks pod-kill drain crash test test-sdk test-pipeline test-mocks test-operator operator-tools operator deploy postgres cert-manager monitoring grafana
+.PHONY: help cluster stop start clean images mocks pod-kill drain crash node-loss test test-sdk test-pipeline test-mocks test-operator operator-tools operator deploy postgres cert-manager monitoring grafana
 
 help:
-	@echo "targets: cluster stop start clean images mocks pod-kill drain crash test operator deploy postgres cert-manager monitoring grafana"
+	@echo "targets: cluster stop start clean images mocks pod-kill drain crash node-loss test operator deploy postgres cert-manager monitoring grafana"
 
 cluster:
 	@mkdir -p .kube
@@ -85,6 +85,9 @@ drain:
 
 crash:
 	uv run --no-project --python 3.12 test/e2e/crash.py
+
+node-loss:
+	uv run --no-project --python 3.12 test/e2e/node_loss.py
 
 test: test-sdk test-pipeline test-mocks test-operator
 

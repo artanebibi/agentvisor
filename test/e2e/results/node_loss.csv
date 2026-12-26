@@ -1,0 +1,3 @@
+scenario,replaced_after_seconds,moves,changed_node,steps_by_old_agent,stale_writes_rejected,writes_applied,writes_replayed,duplicate_writes
+node_stopped,46.8,1,True,0,0,350,0,0
+split_brain,52.6,1,True,701,1,350,0,0
