@@ -3,7 +3,7 @@ import sys
 from functools import partial
 
 import httpx
-from agentvisor_sdk import JournaledChatModel, MockChatModel, agentvisor_tool, run_or_resume
+from agentvisor_sdk import JournaledChatModel, MockChatModel, agentvisor_tool, run_or_resume, task_input
 
 from baseline import run_plain
 from pipeline import Services, build_graph
@@ -11,15 +11,11 @@ from pipeline import Services, build_graph
 
 def main() -> int:
     task_id = os.environ["AGENTVISOR_TASK_ID"]
-    llm = MockChatModel(latency_seconds=float(os.getenv("LLM_LATENCY_SECONDS", "0")))
+    settings = task_input()
+    llm = MockChatModel(latency_seconds=settings.get("llm_latency_seconds", 0))
     with httpx.Client(timeout=30) as http:
-        services = Services(http, os.environ["SOURCE_URL"], os.environ["DEST_URL"])
-        build = partial(
-            build_graph,
-            task_id,
-            int(os.getenv("BATCHES", "40")),
-            int(os.getenv("BATCH_SIZE", "10")),
-        )
+        services = Services(http, settings["source"], settings["dest"])
+        build = partial(build_graph, task_id, settings.get("batches", 40), settings.get("batch_size", 10))
         if os.getenv("AGENT_MODE", "agentvisor") == "baseline":
             plain = partial(build, services.fetch_records, services.write_records, llm)
             return run_plain(plain, task_id, {"batch": 0})

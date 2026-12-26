@@ -63,10 +63,14 @@ def run(services, mode, monkeypatch, database_url, request):
             "AGENTVISOR_EPOCH": epoch,
             "AGENTVISOR_CONTROL_PORT": 0,
             "DATABASE_URL": database_url,
-            "SOURCE_URL": "http://source/records",
-            "DEST_URL": "http://dest/write",
-            "BATCHES": BATCHES,
-            "BATCH_SIZE": 1,
+            "AGENTVISOR_INPUT": json.dumps(
+                {
+                    "source": "http://source/records",
+                    "dest": "http://dest/write",
+                    "batches": BATCHES,
+                    "batch_size": 1,
+                }
+            ),
         }
         for name, value in settings.items():
             monkeypatch.setenv(name, str(value))

@@ -43,7 +43,6 @@ class AgentPod:
             "AGENTVISOR_TASK_ID": task_id,
             "AGENTVISOR_EPOCH": str(epoch),
             "AGENT_MODE": mode,
-            "BATCHES": str(BATCHES),
         }
         for env in pod["spec"]["containers"][0]["env"]:
             if env["name"] in settings:

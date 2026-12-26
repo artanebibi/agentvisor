@@ -20,12 +20,8 @@ spec:
           value: "1"
         - name: AGENT_MODE
           value: agentvisor
-        - name: BATCHES
-          value: "40"
-        - name: SOURCE_URL
-          value: http://source-api/records
-        - name: DEST_URL
-          value: http://dest-api/write
+        - name: AGENTVISOR_INPUT
+          value: '{"source": "http://source-api/records", "dest": "http://dest-api/write", "batches": 40}'
         - name: DATABASE_URL
           valueFrom:
             secretKeyRef:

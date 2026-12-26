@@ -1,5 +1,5 @@
 mode,scenario,finished,steps_done,steps_rerun,writes_received,writes_replayed,duplicate_writes,restarts,seconds
-baseline,clean,True,120,0,40,0,0,0,4.6
-baseline,killed,True,120,1,41,0,1,1,10.0
-agentvisor,clean,True,120,0,40,0,0,0,5.1
-agentvisor,killed,True,120,1,41,1,0,1,10.3
+baseline,clean,True,120,0,40,0,0,0,5.0
+baseline,killed,True,120,1,41,0,1,1,11.0
+agentvisor,clean,True,120,0,40,0,0,0,4.9
+agentvisor,killed,True,120,1,41,1,0,1,10.4
