@@ -150,6 +150,8 @@ def write_records(batch: list[dict], idempotency_key: str) -> dict: ...
 2. Once the task is `Paused`, it allows the eviction.
 3. The operator creates the new pod with epoch + 1. The cordoned node is skipped by the scheduler.
 
+The operator does not know how much warning the cloud gives before it takes a spot machine back. Set `pauseDeadlineSeconds` below that warning, with some room for the drain itself (for example 60 to 90 on AWS, which gives 120 seconds).
+
 **Unplanned path.** The operator marks the task `Lost`, raises the epoch and creates the new pod at once. On node NotReady it does not wait the default five minutes for Kubernetes to evict pods: replacing quickly is safe because of fencing, even if the old pod is in fact still running. Showing this is one of the experiments.
 
 ## 4. Repository layout

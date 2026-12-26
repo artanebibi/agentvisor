@@ -1,0 +1,4 @@
+scenario,warning_seconds,node_free_after,changed_node,moves,step_abandoned,steps_done,steps_rerun,writes_applied,writes_replayed,duplicate_writes
+enough_time,120,5.5,True,1,False,45,0,15,0,0
+too_short,15,5.5,True,1,True,12,1,4,0,0
+during_write,15,5.5,True,1,True,120,1,40,1,0

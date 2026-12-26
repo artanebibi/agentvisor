@@ -17,10 +17,11 @@ def status(task):
     return json.loads(kubectl("get", "agenttask", task, "-o", "json")).get("status", {})
 
 
-def create_task(task, batches, **settings):
+def create_task(task, batches, pause_deadline=60, **settings):
     manifest = kubectl("create", "--dry-run=client", "-o", "json", "-f", str(ROOT / "operator/config/samples/pipeline.yaml"))
     body = json.loads(manifest)
     body["metadata"]["name"] = task
+    body["spec"]["pauseDeadlineSeconds"] = pause_deadline
     body["spec"]["input"].update(batches=batches, **settings)
     kubectl("create", "-f", "-", stdin=json.dumps(body))
 
