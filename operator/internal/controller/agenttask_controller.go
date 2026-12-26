@@ -124,18 +124,18 @@ func (r *AgentTaskReconciler) follow(ctx context.Context, task *v1alpha1.AgentTa
 	}
 	return r.update(ctx, task, func() {
 		task.Status.NodeName = pod.Spec.NodeName
-		if status != nil && status.Step != nil {
-			task.Status.LastCheckpointStep = status.Step
-			noteProgress(task)
+		if status != nil {
+			record(task, status)
 		}
-		move := moveReason(task, pod)
+		reason, move := moveReason(task, pod)
 		switch pod.Status.Phase {
 		case corev1.PodSucceeded, corev1.PodFailed:
 			finish(task, pod)
 		case corev1.PodRunning:
-			advance(task, status, move)
+			advance(task, status, reason, move)
 		default:
 			if move != "" {
+				startMove(task, reason)
 				startNextEpoch(task, move)
 				return
 			}
@@ -161,17 +161,28 @@ func (r *AgentTaskReconciler) nodeIsDown(ctx context.Context, name string) (bool
 	return false, nil
 }
 
-func moveReason(task *v1alpha1.AgentTask, pod *corev1.Pod) string {
-	if task.Annotations[MoveAnnotation] == strconv.FormatInt(task.Status.Epoch, 10) {
-		return "a move was requested"
+func record(task *v1alpha1.AgentTask, status *agent.Status) {
+	if status.Step != nil {
+		task.Status.LastCheckpointStep = status.Step
+		noteProgress(task)
 	}
-	if image, known := pod.Annotations[ImageAnnotation]; known && image != task.Spec.Image {
-		return "the image changed"
+	task.Status.Counts = v1alpha1.AgentCounts{Steps: status.Counts.Steps, ToolsReplayed: status.Counts.ToolsReplayed}
+	if status.StepAbandoned {
+		task.Status.StepInterrupted = true
 	}
-	return ""
 }
 
-func advance(task *v1alpha1.AgentTask, status *agent.Status, move string) {
+func moveReason(task *v1alpha1.AgentTask, pod *corev1.Pod) (string, string) {
+	if task.Annotations[MoveAnnotation] == strconv.FormatInt(task.Status.Epoch, 10) {
+		return "MoveRequested", "a move was requested"
+	}
+	if image, known := pod.Annotations[ImageAnnotation]; known && image != task.Spec.Image {
+		return "ImageChanged", "the image changed"
+	}
+	return "", ""
+}
+
+func advance(task *v1alpha1.AgentTask, status *agent.Status, reason, move string) {
 	switch {
 	case task.Status.Phase == v1alpha1.PhasePausing:
 		if status != nil && status.State == agent.StatePaused {
@@ -180,8 +191,7 @@ func advance(task *v1alpha1.AgentTask, status *agent.Status, move string) {
 			lose(task, "PauseTimedOut", "the agent did not pause in time")
 		}
 	case move != "":
-		now := metav1.Now()
-		task.Status.PauseStartedAt = &now
+		startMove(task, reason)
 		setPhase(task, v1alpha1.PhasePausing, "MoveRequested", move)
 	case task.Status.Phase == v1alpha1.PhaseResuming && (status == nil || status.State == agent.StateStarting):
 		setPhase(task, v1alpha1.PhaseResuming, "AgentStarting", "waiting for the agent to take over the task")
@@ -192,23 +202,34 @@ func advance(task *v1alpha1.AgentTask, status *agent.Status, move string) {
 
 func pauseTimeLeft(task *v1alpha1.AgentTask) time.Duration {
 	deadline := time.Duration(task.Spec.PauseDeadlineSeconds) * time.Second
-	if task.Status.PauseStartedAt == nil {
+	if task.Status.MoveStartedAt == nil {
 		return deadline
 	}
-	return deadline - time.Since(task.Status.PauseStartedAt.Time)
+	return deadline - time.Since(task.Status.MoveStartedAt.Time)
+}
+
+func startMove(task *v1alpha1.AgentTask, reason string) {
+	now := metav1.NowMicro()
+	task.Status.MoveStartedAt = &now
+	task.Status.MoveReason = reason
 }
 
 func startNextEpoch(task *v1alpha1.AgentTask, why string) {
 	task.Status.Epoch++
 	task.Status.Moves++
 	task.Status.PodName = podName(task, task.Status.Epoch)
-	task.Status.PauseStartedAt = nil
+	task.Status.Counts = v1alpha1.AgentCounts{}
 	task.Status.RestartAt = nil
 	setPhase(task, v1alpha1.PhaseResuming, "PodPending", why+", creating the next pod")
 }
 
 func lose(task *v1alpha1.AgentTask, reason, message string) {
 	noteProgress(task)
+	if task.Status.MoveStartedAt == nil {
+		startMove(task, reason)
+	}
+	task.Status.MoveReason = reason
+	task.Status.StepInterrupted = task.Status.LastCheckpointStep != nil
 	restarts := task.Status.RestartsWithoutProgress
 	if restarts >= maxRestarts {
 		setPhase(task, v1alpha1.PhaseFailed, "TooManyRestarts",
@@ -292,6 +313,11 @@ func (r *AgentTaskReconciler) askAgent(ctx context.Context, task *v1alpha1.Agent
 func (r *AgentTaskReconciler) update(ctx context.Context, task *v1alpha1.AgentTask, change func()) (ctrl.Result, error) {
 	before := task.DeepCopy()
 	change()
+	if task.Status.Phase == v1alpha1.PhaseRunning || !inProgress(task.Status.Phase) {
+		task.Status.MoveStartedAt = nil
+		task.Status.MoveReason = ""
+		task.Status.StepInterrupted = false
+	}
 	if !equality.Semantic.DeepEqual(before.Status, task.Status) {
 		patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
 		if err := r.Status().Patch(ctx, task, patch); err != nil {
@@ -300,6 +326,7 @@ func (r *AgentTaskReconciler) update(ctx context.Context, task *v1alpha1.AgentTa
 			}
 			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
+		countChange(&before.Status, &task.Status)
 	}
 	changed := before.Status.Phase != task.Status.Phase
 	if changed {
@@ -359,12 +386,7 @@ func pendingReason(pod *corev1.Pod) (string, string) {
 }
 
 func finish(task *v1alpha1.AgentTask, pod *corev1.Pod) {
-	var ended *corev1.ContainerStateTerminated
-	for _, container := range pod.Status.ContainerStatuses {
-		if container.Name == containerName {
-			ended = container.State.Terminated
-		}
-	}
+	ended := endedContainer(pod)
 	if ended == nil {
 		lose(task, "PodStopped", strings.TrimSpace("the pod was stopped by the node: "+pod.Status.Reason+" "+pod.Status.Message))
 		return
@@ -373,8 +395,8 @@ func finish(task *v1alpha1.AgentTask, pod *corev1.Pod) {
 	detail := strings.TrimSpace(ended.Message)
 	report := &agent.Status{}
 	if json.Unmarshal([]byte(ended.Message), report) == nil {
-		if isFrom(task, report) && report.Step != nil {
-			task.Status.LastCheckpointStep = report.Step
+		if isFrom(task, report) {
+			record(task, report)
 		}
 		detail = report.Detail
 	}
@@ -385,6 +407,9 @@ func finish(task *v1alpha1.AgentTask, pod *corev1.Pod) {
 	case code == agent.ExitNeedsAttention:
 		setPhase(task, v1alpha1.PhaseNeedsAttention, "UncertainToolCall", detail)
 	case code == agent.ExitPaused:
+		if task.Status.MoveStartedAt == nil {
+			startMove(task, "AgentStopped")
+		}
 		setPhase(task, v1alpha1.PhasePaused, "AgentPaused", "the agent saved its progress and stopped")
 	case code == agent.ExitStale:
 		lose(task, "OwnershipRefused", "the agent does not own the task: "+detail)
@@ -401,6 +426,7 @@ func (r *AgentTaskReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{},
 		))).
 		Owns(&corev1.Pod{}).
+		Watches(&corev1.Pod{}, countStaleWrites).
 		Named("agenttask").
 		Complete(r)
 }

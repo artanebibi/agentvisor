@@ -25,7 +25,8 @@ spec:
             - name: HONOUR_IDEMPOTENCY_KEY
               value: "true"
           ports:
-            - containerPort: 8080
+            - name: http
+              containerPort: 8080
           readinessProbe:
             httpGet:
               path: /healthz

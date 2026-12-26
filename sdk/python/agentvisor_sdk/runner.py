@@ -54,7 +54,7 @@ def run_or_resume(
         _exit_on_sigterm(control, float(os.getenv("AGENTVISOR_SIGTERM_DEADLINE_SECONDS", "20")))
     try:
         with open_pool(os.environ["DATABASE_URL"], epoch) as pool:
-            session = Session(task_id, epoch, socket.gethostname(), pool)
+            session = Session(task_id, epoch, socket.gethostname(), pool, control.count)
             set_session(session)
             code = _run(session, control, build_graph, initial_state, recursion_limit)
         if code == EXIT_PAUSED:
@@ -75,7 +75,7 @@ def _run(session: Session, control: Control, build_graph, initial_state, recursi
         log("claim_rejected", task_id=session.task_id, epoch=session.epoch)
         return EXIT_STALE
 
-    graph = build_graph(FencedSaver(session, on_checkpoint=lambda step: control.set(step=step)))
+    graph = build_graph(FencedSaver(session, on_checkpoint=control.checkpoint_saved))
     config = {"configurable": {"thread_id": session.task_id}, "recursion_limit": recursion_limit}
     snapshot = graph.get_state(config)
     if snapshot.values:

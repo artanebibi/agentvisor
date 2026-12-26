@@ -66,6 +66,9 @@ monitoring:
 	  --version $(KPS_CHART) -n monitoring --create-namespace \
 	  -f deploy/observability/kube-prometheus-stack-values.yaml --wait --timeout 5m
 	kubectl wait --for=condition=Available prometheus --all -n monitoring --timeout=300s
+	kubectl apply -f deploy/observability/monitors.yaml
+	kubectl create configmap agentvisor-dashboard -n monitoring --from-file=agentvisor.json=deploy/observability/dashboard.json --dry-run=client -o yaml \
+	  | kubectl label --local -f - grafana_dashboard=1 -o yaml | kubectl apply -f -
 
 grafana:
 	@echo "user: admin  password: $$(kubectl get secret monitoring-grafana -n monitoring -o jsonpath='{.data.admin-password}' | base64 -d)"

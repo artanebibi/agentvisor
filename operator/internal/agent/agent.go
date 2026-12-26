@@ -24,12 +24,20 @@ const (
 	StatePaused   = "paused"
 )
 
+type Counts struct {
+	Steps               int64 `json:"steps"`
+	ToolsReplayed       int64 `json:"tools_replayed"`
+	StaleWritesRejected int64 `json:"stale_writes_rejected"`
+}
+
 type Status struct {
-	TaskID string `json:"task_id"`
-	Epoch  int64  `json:"epoch"`
-	State  string `json:"state"`
-	Step   *int64 `json:"step"`
-	Detail string `json:"detail"`
+	TaskID        string `json:"task_id"`
+	Epoch         int64  `json:"epoch"`
+	State         string `json:"state"`
+	Step          *int64 `json:"step"`
+	Detail        string `json:"detail"`
+	StepAbandoned bool   `json:"step_abandoned"`
+	Counts        Counts `json:"counts"`
 }
 
 var client = &http.Client{Timeout: 2 * time.Second}

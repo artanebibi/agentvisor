@@ -52,6 +52,7 @@ func main() {
 		GetAgentStatus: agent.GetStatus,
 		PauseAgent:     agent.Pause,
 	}).SetupWithManager(mgr), "cannot create the AgentTask controller")
+	fail(controller.RegisterTaskMetrics(mgr), "cannot register the task metrics")
 	(&controller.EvictionHandler{Reader: mgr.GetAPIReader(), Writer: mgr.GetClient()}).Register(mgr.GetWebhookServer())
 	// +kubebuilder:scaffold:builder
 

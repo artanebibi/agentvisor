@@ -42,11 +42,15 @@ spec:
         args:
           - --leader-elect
           - --health-probe-bind-address=:8081
+          - --metrics-bind-address=:8080
         image: agentvisor/operator:dev
         name: manager
         ports:
         - containerPort: 8081
           name: health
+          protocol: TCP
+        - containerPort: 8080
+          name: metrics
           protocol: TCP
         - containerPort: 9443
           name: webhook

@@ -62,6 +62,14 @@ type AgentTaskSpec struct {
 	Resources corev1.ResourceRequirements `json:"resources,omitzero"`
 }
 
+type AgentCounts struct {
+	// +optional
+	Steps int64 `json:"steps,omitempty"`
+
+	// +optional
+	ToolsReplayed int64 `json:"toolsReplayed,omitempty"`
+}
+
 type AgentTaskStatus struct {
 	// +optional
 	Phase AgentTaskPhase `json:"phase,omitempty"`
@@ -82,7 +90,16 @@ type AgentTaskStatus struct {
 	Moves int32 `json:"moves,omitempty"`
 
 	// +optional
-	PauseStartedAt *metav1.Time `json:"pauseStartedAt,omitempty"`
+	MoveStartedAt *metav1.MicroTime `json:"moveStartedAt,omitempty"`
+
+	// +optional
+	MoveReason string `json:"moveReason,omitempty"`
+
+	// +optional
+	StepInterrupted bool `json:"stepInterrupted,omitempty"`
+
+	// +optional
+	Counts AgentCounts `json:"counts,omitzero"`
 
 	// +optional
 	RestartsWithoutProgress int32 `json:"restartsWithoutProgress,omitempty"`

@@ -74,7 +74,7 @@ func TestRequestedMoveContinuesInANewPod(t *testing.T) {
 	s.reconcile()
 	s.wantPhase(v1alpha1.PhaseResuming, "PodPending")
 	status := s.task().Status
-	if status.Epoch != 2 || status.PodName != "move-e2" || status.Moves != 1 || *status.LastCheckpointStep != 8 || status.PauseStartedAt != nil {
+	if status.Epoch != 2 || status.PodName != "move-e2" || status.Moves != 1 || *status.LastCheckpointStep != 8 || status.MoveReason != "MoveRequested" {
 		t.Fatalf("unexpected status %+v", status)
 	}
 	s.reconcile()
@@ -165,8 +165,8 @@ func TestAgentThatDoesNotPauseInTimeIsLost(t *testing.T) {
 	s.reconcile()
 	s.wantPhase(v1alpha1.PhasePausing, "MoveRequested")
 	task := s.task()
-	past := metav1.NewTime(time.Now().Add(-time.Duration(task.Spec.PauseDeadlineSeconds)*time.Second - 2*pauseMargin))
-	task.Status.PauseStartedAt = &past
+	past := metav1.NewMicroTime(time.Now().Add(-time.Duration(task.Spec.PauseDeadlineSeconds)*time.Second - 2*pauseMargin))
+	task.Status.MoveStartedAt = &past
 	if err := k8s.Status().Update(t.Context(), task); err != nil {
 		t.Fatal(err)
 	}

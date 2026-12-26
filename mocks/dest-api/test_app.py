@@ -95,3 +95,14 @@ def test_plain_reset_clears_the_hold(client):
     start = time.monotonic()
     send(client, "batch-1")
     assert time.monotonic() - start < 1
+
+
+def test_metrics_survive_a_reset(keyed_client):
+    send(keyed_client, "a", key="1")
+    send(keyed_client, "a", key="1")
+    send(keyed_client, "a", key="2")
+    keyed_client.post("/reset")
+    lines = keyed_client.get("/metrics").text.splitlines()
+    assert "dest_writes_total 2" in lines
+    assert "dest_duplicate_writes_total 1" in lines
+    assert "dest_replayed_writes_total 1" in lines

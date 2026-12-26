@@ -58,6 +58,7 @@ def agentvisor_tool(idempotent: bool = False, uses_idempotency_key: bool = False
 
             row = session.read(FIND_TOOL, key)
             if row and row["status"] == "completed":
+                session.count("tools_replayed")
                 log("tool_replayed", tool=name, step=step)
                 return row["result"]
             if row and not (idempotent or uses_idempotency_key):

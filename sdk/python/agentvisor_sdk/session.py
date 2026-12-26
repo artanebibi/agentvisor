@@ -45,11 +45,14 @@ class Position(NamedTuple):
 
 
 class Session:
-    def __init__(self, task_id: str, epoch: int, pod: str, pool: ConnectionPool):
+    def __init__(
+        self, task_id: str, epoch: int, pod: str, pool: ConnectionPool, count: Callable[[str], None] = lambda name: None
+    ):
         self.task_id = task_id
         self.epoch = epoch
         self.pod = pod
         self.pool = pool
+        self.count = count
         self._counts = collections.Counter()
         self._lock = threading.Lock()
 
@@ -64,6 +67,7 @@ class Session:
         except psycopg.Error as error:
             if error.sqlstate != STALE_OWNER:
                 raise
+            self.count("stale_writes_rejected")
             log("stale_write_rejected", task_id=self.task_id, epoch=self.epoch)
             raise StaleOwner(str(error)) from error
 

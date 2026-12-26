@@ -19,10 +19,21 @@ class Control:
             "step": None,
             "step_abandoned": False,
         }
+        self._counts = {"steps": 0, "tools_replayed": 0, "stale_writes_rejected": 0}
 
     def status(self) -> dict:
         with self._lock:
-            return dict(self._status)
+            return {**self._status, "counts": dict(self._counts)}
+
+    def count(self, name: str) -> None:
+        with self._lock:
+            self._counts[name] += 1
+
+    def checkpoint_saved(self, step: int) -> None:
+        with self._lock:
+            self._status["step"] = step
+            if step > 0:
+                self._counts["steps"] += 1
 
     def set(self, **changes) -> None:
         with self._lock:

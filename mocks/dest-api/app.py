@@ -2,6 +2,7 @@ import asyncio
 import os
 
 from fastapi import FastAPI, Header
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
 
@@ -13,6 +14,7 @@ class Write(BaseModel):
 def create_app(honour_keys: bool = False, delay_seconds: float = 0.0) -> FastAPI:
     app = FastAPI(title="dest-api")
     counts = {"received": 0, "applied": 0, "duplicates": 0, "replayed": 0}
+    totals = {"writes": 0, "duplicate_writes": 0, "replayed_writes": 0}
     applied_ids: set[str] = set()
     seen_keys: set[str] = set()
     held_write, held_seconds = 0, 0.0
@@ -24,10 +26,13 @@ def create_app(honour_keys: bool = False, delay_seconds: float = 0.0) -> FastAPI
         replayed = honour_keys and idempotency_key in seen_keys
         if replayed:
             counts["replayed"] += 1
+            totals["replayed_writes"] += 1
         else:
             counts["applied"] += 1
+            totals["writes"] += 1
             if body.write_id in applied_ids:
                 counts["duplicates"] += 1
+                totals["duplicate_writes"] += 1
             applied_ids.add(body.write_id)
             if idempotency_key is not None:
                 seen_keys.add(idempotency_key)
@@ -47,6 +52,10 @@ def create_app(honour_keys: bool = False, delay_seconds: float = 0.0) -> FastAPI
         applied_ids.clear()
         seen_keys.clear()
         return counts
+
+    @app.get("/metrics", response_class=PlainTextResponse)
+    async def metrics():
+        return "".join(f"# TYPE dest_{name}_total counter\ndest_{name}_total {value}\n" for name, value in totals.items())
 
     @app.get("/healthz")
     async def healthz():

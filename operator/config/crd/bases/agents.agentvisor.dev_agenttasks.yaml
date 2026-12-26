@@ -215,19 +215,30 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              counts:
+                properties:
+                  steps:
+                    format: int64
+                    type: integer
+                  toolsReplayed:
+                    format: int64
+                    type: integer
+                type: object
               epoch:
                 format: int64
                 type: integer
               lastCheckpointStep:
                 format: int64
                 type: integer
+              moveReason:
+                type: string
+              moveStartedAt:
+                format: date-time
+                type: string
               moves:
                 format: int32
                 type: integer
               nodeName:
-                type: string
-              pauseStartedAt:
-                format: date-time
                 type: string
               phase:
                 enum:
@@ -252,6 +263,8 @@ spec:
               stepAtRestart:
                 format: int64
                 type: integer
+              stepInterrupted:
+                type: boolean
             type: object
         required:
         - spec
