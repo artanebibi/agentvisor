@@ -1,0 +1,6 @@
+namespace: agentvisor-system
+namePrefix: agentvisor-
+resources:
+- ../crd
+- ../rbac
+- ../manager

@@ -66,6 +66,10 @@ spec:
     source: http://source-api/records
     dest: http://dest-api/write
     batches: 40
+  databaseSecretRef:          # secret holding the database address
+    name: postgres-app
+    key: uri
+  nodeSelector: {}            # which nodes the agent may run on
   controlPort: 8090
   pauseDeadlineSeconds: 60    # max time to reach a clean step after /pause
   resources: {}               # passed through to the pod

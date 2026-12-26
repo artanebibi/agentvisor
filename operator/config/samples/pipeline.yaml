@@ -1,0 +1,16 @@
+apiVersion: agents.agentvisor.dev/v1alpha1
+kind: AgentTask
+metadata:
+  name: pipeline-0001
+  namespace: agentvisor
+spec:
+  image: agentvisor/pipeline-agent:dev
+  input:
+    source: http://source-api/records
+    dest: http://dest-api/write
+    batches: 40
+  databaseSecretRef:
+    name: postgres-app
+    key: uri
+  nodeSelector:
+    agentvisor.dev/pool: agents

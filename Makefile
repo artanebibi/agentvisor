@@ -4,6 +4,9 @@ KPS_CHART  := 96.9.1
 
 IMAGES     := agents/pipeline=pipeline-agent mocks/source-api=source-api mocks/dest-api=dest-api operator=operator
 
+OPERATOR_TOOLS := docker run --rm -v "$(CURDIR)/operator:/src" -v agentvisor-go:/go/pkg -v agentvisor-gocache:/root/.cache agentvisor/operator-tools:dev
+
+export MSYS_NO_PATHCONV := 1
 export KUBECONFIG := $(CURDIR)/.kube/config
 ifeq ($(OS),Windows_NT)
   SHELL := C:/PROGRA~1/Git/bin/bash.exe
@@ -14,7 +17,7 @@ else
 endif
 .SHELLFLAGS := -eu -o pipefail -c
 
-.PHONY: help cluster stop start clean images mocks pod-kill test test-sdk test-pipeline test-mocks deploy postgres monitoring grafana
+.PHONY: help cluster stop start clean images mocks pod-kill test test-sdk test-pipeline test-mocks test-operator operator-tools deploy postgres monitoring grafana
 
 help:
 	@echo "targets: cluster stop start clean images mocks pod-kill test deploy postgres monitoring grafana"
@@ -71,7 +74,7 @@ mocks:
 pod-kill:
 	uv run --no-project --python 3.12 test/e2e/pod_kill.py
 
-test: test-sdk test-pipeline test-mocks
+test: test-sdk test-pipeline test-mocks test-operator
 
 test-sdk:
 	cd sdk/python && uv run pytest -q
@@ -82,3 +85,9 @@ test-pipeline:
 test-mocks:
 	cd mocks/dest-api && uv run pytest -q
 	cd mocks/source-api && uv run pytest -q
+
+operator-tools:
+	docker build -q -t agentvisor/operator-tools:dev operator/tools
+
+test-operator: operator-tools
+	$(OPERATOR_TOOLS) make test
