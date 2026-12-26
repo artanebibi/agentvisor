@@ -1,0 +1,15 @@
+crds:
+  enabled: true
+nodeSelector:
+  agentvisor.dev/pool: infra
+webhook:
+  nodeSelector:
+    agentvisor.dev/pool: infra
+cainjector:
+  nodeSelector:
+    agentvisor.dev/pool: infra
+startupapicheck:
+  nodeSelector:
+    agentvisor.dev/pool: infra
+prometheus:
+  enabled: false

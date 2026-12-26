@@ -1,6 +1,7 @@
 CLUSTER    := agentvisor
 CNPG_CHART := 0.30.0
 KPS_CHART  := 96.9.1
+CERT_CHART := v1.22.0
 
 IMAGES     := agents/pipeline=pipeline-agent mocks/source-api=source-api mocks/dest-api=dest-api operator=operator
 
@@ -17,10 +18,10 @@ else
 endif
 .SHELLFLAGS := -eu -o pipefail -c
 
-.PHONY: help cluster stop start clean images mocks pod-kill test test-sdk test-pipeline test-mocks test-operator operator-tools operator deploy postgres monitoring grafana
+.PHONY: help cluster stop start clean images mocks pod-kill test test-sdk test-pipeline test-mocks test-operator operator-tools operator deploy postgres cert-manager monitoring grafana
 
 help:
-	@echo "targets: cluster stop start clean images mocks pod-kill test operator deploy postgres monitoring grafana"
+	@echo "targets: cluster stop start clean images mocks pod-kill test operator deploy postgres cert-manager monitoring grafana"
 
 cluster:
 	@mkdir -p .kube
@@ -46,7 +47,7 @@ images:
 	  kind load docker-image $$image --name $(CLUSTER); \
 	done
 
-deploy: postgres monitoring
+deploy: postgres cert-manager monitoring
 
 postgres:
 	helm upgrade --install cnpg cloudnative-pg --repo https://cloudnative-pg.github.io/charts \
@@ -54,6 +55,11 @@ postgres:
 	  -f deploy/cnpg/operator-values.yaml --wait --timeout 5m
 	@for i in 1 2 3 4 5 6; do kubectl apply -f deploy/cnpg/postgres.yaml && break; [ $$i -lt 6 ] || exit 1; sleep 5; done
 	kubectl wait --for=condition=Ready cluster/postgres -n agentvisor --timeout=300s
+
+cert-manager:
+	helm upgrade --install cert-manager cert-manager --repo https://charts.jetstack.io \
+	  --version $(CERT_CHART) -n cert-manager --create-namespace \
+	  -f deploy/cert-manager/values.yaml --wait --timeout 5m
 
 monitoring:
 	helm upgrade --install monitoring kube-prometheus-stack --repo https://prometheus-community.github.io/helm-charts \
