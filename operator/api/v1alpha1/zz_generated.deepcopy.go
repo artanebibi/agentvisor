@@ -109,6 +109,15 @@ func (in *AgentTaskStatus) DeepCopyInto(out *AgentTaskStatus) {
 		in, out := &in.PauseStartedAt, &out.PauseStartedAt
 		*out = (*in).DeepCopy()
 	}
+	if in.StepAtRestart != nil {
+		in, out := &in.StepAtRestart, &out.StepAtRestart
+		*out = new(int64)
+		**out = **in
+	}
+	if in.RestartAt != nil {
+		in, out := &in.RestartAt, &out.RestartAt
+		*out = (*in).DeepCopy()
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]v1.Condition, len(*in))

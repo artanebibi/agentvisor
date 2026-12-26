@@ -9,7 +9,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -171,10 +170,10 @@ func TestExitCodesBecomePhases(t *testing.T) {
 		message string
 	}{
 		{"finished", 0, v1alpha1.PhaseSucceeded, "Finished", "finished"},
-		{"paused", 10, v1alpha1.PhaseLost, "AgentPaused", "told to stop"},
+		{"paused", 10, v1alpha1.PhasePaused, "AgentPaused", "saved its progress"},
 		{"stale", 11, v1alpha1.PhaseLost, "OwnershipRefused", "the detail"},
 		{"uncertain", 12, v1alpha1.PhaseNeedsAttention, "UncertainToolCall", "the detail"},
-		{"error", 1, v1alpha1.PhaseFailed, "AgentError", "the detail"},
+		{"error", 1, v1alpha1.PhaseLost, "AgentError", "the detail"},
 		{"killed", 137, v1alpha1.PhaseLost, "AgentKilled", "137"},
 	}
 	for _, c := range cases {
@@ -187,15 +186,16 @@ func TestExitCodesBecomePhases(t *testing.T) {
 			}
 			report := fmt.Sprintf(`{"task_id":%q,"epoch":1,"state":"x","step":12,"detail":"the detail"}`, taskID(s.task()))
 			s.setPod(phase, terminated(c.code, report))
-			if s.reconcile().RequeueAfter != 0 {
-				t.Fatal("still polling after the end")
+			ended := c.phase == v1alpha1.PhaseSucceeded || c.phase == v1alpha1.PhaseNeedsAttention
+			if (s.reconcile().RequeueAfter == 0) != ended {
+				t.Fatal("polling must stop only when the task has ended")
 			}
 			s.wantPhase(c.phase, c.reason)
 			task := s.task()
 			if message := task.Status.Conditions[0].Message; !strings.Contains(message, c.message) {
 				t.Fatalf("message %q does not mention %q", message, c.message)
 			}
-			if task.Status.Conditions[0].Status != metav1.ConditionFalse || *task.Status.LastCheckpointStep != 12 {
+			if (task.Status.Conditions[0].Status == metav1.ConditionFalse) != ended || *task.Status.LastCheckpointStep != 12 {
 				t.Fatalf("unexpected status %+v", task.Status)
 			}
 		})
@@ -207,7 +207,7 @@ func TestCrashBeforeTheSDKStartsShowsTheLogs(t *testing.T) {
 	s.running()
 	s.setPod(corev1.PodFailed, terminated(1, "KeyError: 'source'\n"))
 	s.reconcile()
-	s.wantPhase(v1alpha1.PhaseFailed, "AgentError")
+	s.wantPhase(v1alpha1.PhaseLost, "AgentError")
 	if message := s.task().Status.Conditions[0].Message; message != "exit code 1: KeyError: 'source'" {
 		t.Fatal(message)
 	}
@@ -220,21 +220,6 @@ func TestPodThatCannotStartIsExplained(t *testing.T) {
 	s.setPod(corev1.PodPending, corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "no such image"}})
 	s.reconcile()
 	s.wantPhase(v1alpha1.PhasePending, "ImagePullBackOff")
-}
-
-func TestDisappearedPodIsLostAndNotRecreated(t *testing.T) {
-	s := start(t, "gone", nil)
-	s.running()
-	if err := k8s.Delete(t.Context(), s.pod(), client.GracePeriodSeconds(0)); err != nil {
-		t.Fatal(err)
-	}
-	s.reconcile()
-	s.reconcile()
-	s.wantPhase(v1alpha1.PhaseLost, "PodGone")
-	err := k8s.Get(t.Context(), client.ObjectKey{Namespace: "default", Name: "gone-e1"}, &corev1.Pod{})
-	if !apierrors.IsNotFound(err) {
-		t.Fatalf("the pod came back: %v", err)
-	}
 }
 
 func TestForeignPodIsNotAdopted(t *testing.T) {

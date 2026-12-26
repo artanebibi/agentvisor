@@ -56,8 +56,8 @@ func (h *EvictionHandler) Handle(ctx context.Context, req admission.Request) adm
 		return admission.Allowed("the task was deleted")
 	case epoch < task.Status.Epoch:
 		return admission.Allowed("the task has moved to another pod")
-	case task.Status.Phase == v1alpha1.PhasePaused:
-		return admission.Allowed("the agent has paused")
+	case task.Status.Phase == v1alpha1.PhasePaused || task.Status.Phase == v1alpha1.PhaseLost:
+		return admission.Allowed("the agent is being replaced")
 	case task.Status.Phase != "" && !inProgress(task.Status.Phase):
 		return admission.Allowed("the task has ended")
 	}

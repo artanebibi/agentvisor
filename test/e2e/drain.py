@@ -17,10 +17,18 @@ def status(task):
     return json.loads(kubectl("get", "agenttask", task, "-o", "json")).get("status", {})
 
 
-def wait_for(task, what, ready, seconds=90):
+def create_task(task, batches):
+    manifest = kubectl("create", "--dry-run=client", "-o", "json", "-f", str(ROOT / "operator/config/samples/pipeline.yaml"))
+    body = json.loads(manifest)
+    body["metadata"]["name"] = task
+    body["spec"]["input"]["batches"] = batches
+    kubectl("create", "-f", "-", stdin=json.dumps(body))
+
+
+def wait_for(task, what, ready, seconds=90, failed=("Lost", "Failed", "NeedsAttention")):
     deadline = time.monotonic() + seconds
     while not ready(current := status(task)):
-        if time.monotonic() > deadline or current.get("phase") in ("Lost", "Failed", "NeedsAttention"):
+        if time.monotonic() > deadline or current.get("phase") in failed:
             sys.exit(f"{task} did not reach: {what}. Status: {json.dumps(current)}")
         time.sleep(0.3)
     return current
@@ -39,12 +47,8 @@ def events(logs):
 
 
 def run(task):
-    manifest = kubectl("create", "--dry-run=client", "-o", "json", "-f", str(ROOT / "operator/config/samples/pipeline.yaml"))
-    body = json.loads(manifest)
-    body["metadata"]["name"] = task
-    body["spec"]["input"]["batches"] = BATCHES
     reset_dest()
-    kubectl("create", "-f", "-", stdin=json.dumps(body))
+    create_task(task, BATCHES)
     before = wait_for(task, "running", lambda s: s.get("phase") == "Running")
     logs = [follow_logs(before["podName"])]
     before = wait_for(task, f"step {DRAIN_AT_STEP}", lambda s: s.get("lastCheckpointStep", 0) >= DRAIN_AT_STEP)

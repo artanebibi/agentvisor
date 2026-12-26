@@ -29,6 +29,8 @@ const (
 	pollInterval         = 2 * time.Second
 	movePollInterval     = 500 * time.Millisecond
 	pauseMargin          = 10 * time.Second
+	maxRestarts          = 5
+	firstRestartDelay    = 2 * time.Second
 )
 
 type AgentTaskReconciler struct {
@@ -62,6 +64,15 @@ func (r *AgentTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return r.follow(ctx, task)
 	case v1alpha1.PhasePaused:
 		return r.update(ctx, task, func() { startNextEpoch(task, "the agent has paused") })
+	case v1alpha1.PhaseLost:
+		if at := task.Status.RestartAt; at != nil && time.Until(at.Time) > 0 {
+			return ctrl.Result{RequeueAfter: time.Until(at.Time)}, nil
+		}
+		return r.update(ctx, task, func() {
+			task.Status.RestartsWithoutProgress++
+			task.Status.StepAtRestart = task.Status.LastCheckpointStep
+			startNextEpoch(task, "the agent was lost")
+		})
 	case v1alpha1.PhaseResuming:
 		if err := r.deleteOldPods(ctx, task); err != nil {
 			return ctrl.Result{}, err
@@ -80,7 +91,7 @@ func (r *AgentTaskReconciler) follow(ctx context.Context, task *v1alpha1.AgentTa
 			return r.createPod(ctx, task)
 		}
 		return r.update(ctx, task, func() {
-			setPhase(task, v1alpha1.PhaseLost, "PodGone", "the pod disappeared before the task finished")
+			lose(task, "PodGone", "the pod disappeared before the task finished")
 		})
 	}
 	if err != nil {
@@ -100,11 +111,12 @@ func (r *AgentTaskReconciler) follow(ctx context.Context, task *v1alpha1.AgentTa
 		task.Status.NodeName = pod.Spec.NodeName
 		if status != nil && status.Step != nil {
 			task.Status.LastCheckpointStep = status.Step
+			noteProgress(task)
 		}
 		move := moveReason(task, pod)
 		switch pod.Status.Phase {
 		case corev1.PodSucceeded, corev1.PodFailed:
-			finish(task, pod, move != "")
+			finish(task, pod)
 		case corev1.PodRunning:
 			advance(task, status, move)
 		default:
@@ -134,7 +146,7 @@ func advance(task *v1alpha1.AgentTask, status *agent.Status, move string) {
 		if status != nil && status.State == agent.StatePaused {
 			setPhase(task, v1alpha1.PhasePaused, "AgentPaused", "the agent saved its progress and stopped")
 		} else if pauseTimeLeft(task) < -pauseMargin {
-			setPhase(task, v1alpha1.PhaseLost, "PauseTimedOut", "the agent did not pause in time")
+			lose(task, "PauseTimedOut", "the agent did not pause in time")
 		}
 	case move != "":
 		now := metav1.Now()
@@ -160,7 +172,32 @@ func startNextEpoch(task *v1alpha1.AgentTask, why string) {
 	task.Status.Moves++
 	task.Status.PodName = podName(task, task.Status.Epoch)
 	task.Status.PauseStartedAt = nil
+	task.Status.RestartAt = nil
 	setPhase(task, v1alpha1.PhaseResuming, "PodPending", why+", creating the next pod")
+}
+
+func lose(task *v1alpha1.AgentTask, reason, message string) {
+	noteProgress(task)
+	restarts := task.Status.RestartsWithoutProgress
+	if restarts >= maxRestarts {
+		setPhase(task, v1alpha1.PhaseFailed, "TooManyRestarts",
+			fmt.Sprintf("gave up after %d restarts without progress, last problem: %s", restarts, message))
+		return
+	}
+	var delay time.Duration
+	if restarts > 0 {
+		delay = firstRestartDelay << (restarts - 1)
+	}
+	at := metav1.NewTime(time.Now().Add(delay))
+	task.Status.RestartAt = &at
+	setPhase(task, v1alpha1.PhaseLost, reason, message)
+}
+
+func noteProgress(task *v1alpha1.AgentTask) {
+	step, before := task.Status.LastCheckpointStep, task.Status.StepAtRestart
+	if step != nil && (before == nil || *step > *before) {
+		task.Status.RestartsWithoutProgress = 0
+	}
 }
 
 func (r *AgentTaskReconciler) deleteOldPods(ctx context.Context, task *v1alpha1.AgentTask) error {
@@ -255,7 +292,7 @@ func isFrom(task *v1alpha1.AgentTask, status *agent.Status) bool {
 
 func inProgress(phase v1alpha1.AgentTaskPhase) bool {
 	switch phase {
-	case v1alpha1.PhasePending, v1alpha1.PhaseRunning, v1alpha1.PhasePausing, v1alpha1.PhasePaused, v1alpha1.PhaseResuming:
+	case v1alpha1.PhasePending, v1alpha1.PhaseRunning, v1alpha1.PhasePausing, v1alpha1.PhasePaused, v1alpha1.PhaseLost, v1alpha1.PhaseResuming:
 		return true
 	}
 	return false
@@ -290,7 +327,7 @@ func pendingReason(pod *corev1.Pod) (string, string) {
 	return "PodPending", "waiting for the pod to start"
 }
 
-func finish(task *v1alpha1.AgentTask, pod *corev1.Pod, moving bool) {
+func finish(task *v1alpha1.AgentTask, pod *corev1.Pod) {
 	var ended *corev1.ContainerStateTerminated
 	for _, container := range pod.Status.ContainerStatuses {
 		if container.Name == containerName {
@@ -298,7 +335,7 @@ func finish(task *v1alpha1.AgentTask, pod *corev1.Pod, moving bool) {
 		}
 	}
 	if ended == nil {
-		setPhase(task, v1alpha1.PhaseLost, "PodStopped", strings.TrimSpace("the pod was stopped by the node: "+pod.Status.Reason+" "+pod.Status.Message))
+		lose(task, "PodStopped", strings.TrimSpace("the pod was stopped by the node: "+pod.Status.Reason+" "+pod.Status.Message))
 		return
 	}
 
@@ -316,16 +353,14 @@ func finish(task *v1alpha1.AgentTask, pod *corev1.Pod, moving bool) {
 		setPhase(task, v1alpha1.PhaseSucceeded, "Finished", "the agent finished the task")
 	case code == agent.ExitNeedsAttention:
 		setPhase(task, v1alpha1.PhaseNeedsAttention, "UncertainToolCall", detail)
-	case code == agent.ExitPaused && (moving || task.Status.Phase == v1alpha1.PhasePausing):
-		setPhase(task, v1alpha1.PhasePaused, "AgentPaused", "the agent saved its progress and stopped")
 	case code == agent.ExitPaused:
-		setPhase(task, v1alpha1.PhaseLost, "AgentPaused", "the agent was told to stop before the task finished")
+		setPhase(task, v1alpha1.PhasePaused, "AgentPaused", "the agent saved its progress and stopped")
 	case code == agent.ExitStale:
-		setPhase(task, v1alpha1.PhaseLost, "OwnershipRefused", "the agent does not own the task: "+detail)
+		lose(task, "OwnershipRefused", "the agent does not own the task: "+detail)
 	case code > 128:
-		setPhase(task, v1alpha1.PhaseLost, "AgentKilled", fmt.Sprintf("the agent was killed, exit code %d (%s)", code, ended.Reason))
+		lose(task, "AgentKilled", fmt.Sprintf("the agent was killed, exit code %d (%s)", code, ended.Reason))
 	default:
-		setPhase(task, v1alpha1.PhaseFailed, "AgentError", fmt.Sprintf("exit code %d: %s", code, detail))
+		lose(task, "AgentError", fmt.Sprintf("exit code %d: %s", code, detail))
 	}
 }
 

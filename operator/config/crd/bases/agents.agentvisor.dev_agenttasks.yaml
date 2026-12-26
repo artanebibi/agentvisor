@@ -243,6 +243,15 @@ spec:
                 type: string
               podName:
                 type: string
+              restartAt:
+                format: date-time
+                type: string
+              restartsWithoutProgress:
+                format: int32
+                type: integer
+              stepAtRestart:
+                format: int64
+                type: integer
             type: object
         required:
         - spec
