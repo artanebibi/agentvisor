@@ -15,6 +15,7 @@ import (
 const (
 	TaskLabel          = "agents.agentvisor.dev/task"
 	EpochLabel         = "agents.agentvisor.dev/epoch"
+	ImageAnnotation    = "agents.agentvisor.dev/image"
 	containerName      = "agent"
 	shutdownMarginSecs = 10
 )
@@ -35,9 +36,10 @@ func newPod(task *v1alpha1.AgentTask) *corev1.Pod {
 	}
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      podName(task, task.Status.Epoch),
-			Namespace: task.Namespace,
-			Labels:    map[string]string{TaskLabel: task.Name, EpochLabel: epoch},
+			Name:        podName(task, task.Status.Epoch),
+			Namespace:   task.Namespace,
+			Labels:      map[string]string{TaskLabel: task.Name, EpochLabel: epoch},
+			Annotations: map[string]string{ImageAnnotation: task.Spec.Image},
 			OwnerReferences: []metav1.OwnerReference{
 				*metav1.NewControllerRef(task, v1alpha1.GroupVersion.WithKind("AgentTask")),
 			},
@@ -45,6 +47,7 @@ func newPod(task *v1alpha1.AgentTask) *corev1.Pod {
 		Spec: corev1.PodSpec{
 			RestartPolicy:                 corev1.RestartPolicyNever,
 			NodeSelector:                  task.Spec.NodeSelector,
+			Affinity:                      avoidNode(task.Status.NodeName),
 			AutomountServiceAccountToken:  ptr.To(false),
 			EnableServiceLinks:            ptr.To(false),
 			TerminationGracePeriodSeconds: ptr.To(int64(task.Spec.PauseDeadlineSeconds) + shutdownMarginSecs),
@@ -68,6 +71,20 @@ func newPod(task *v1alpha1.AgentTask) *corev1.Pod {
 			}},
 		},
 	}
+}
+
+func avoidNode(node string) *corev1.Affinity {
+	if node == "" {
+		return nil
+	}
+	return &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+		PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{
+			Weight: 100,
+			Preference: corev1.NodeSelectorTerm{MatchFields: []corev1.NodeSelectorRequirement{{
+				Key: "metadata.name", Operator: corev1.NodeSelectorOpNotIn, Values: []string{node},
+			}}},
+		}},
+	}}
 }
 
 func escapeEnv(value string) string {

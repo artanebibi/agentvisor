@@ -82,6 +82,9 @@ type AgentTaskStatus struct {
 	Moves int32 `json:"moves,omitempty"`
 
 	// +optional
+	PauseStartedAt *metav1.Time `json:"pauseStartedAt,omitempty"`
+
+	// +optional
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`

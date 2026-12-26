@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,19 +24,23 @@ import (
 )
 
 const (
+	MoveAnnotation       = "agents.agentvisor.dev/move-epoch"
 	ConditionProgressing = "Progressing"
 	pollInterval         = 2 * time.Second
+	movePollInterval     = 500 * time.Millisecond
+	pauseMargin          = 10 * time.Second
 )
 
 type AgentTaskReconciler struct {
 	client.Client
 	GetAgentStatus func(ctx context.Context, ip string, port int32) (*agent.Status, error)
+	PauseAgent     func(ctx context.Context, ip string, port int32, deadline time.Duration) (*agent.Status, error)
 }
 
 // +kubebuilder:rbac:groups=agents.agentvisor.dev,resources=agenttasks,verbs=get;list;watch
 // +kubebuilder:rbac:groups=agents.agentvisor.dev,resources=agenttasks/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=agents.agentvisor.dev,resources=agenttasks/finalizers,verbs=update
-// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;delete
 
 func (r *AgentTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	task := &v1alpha1.AgentTask{}
@@ -52,8 +57,15 @@ func (r *AgentTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			task.Status.Epoch = 1
 			task.Status.PodName = podName(task, 1)
 			setPhase(task, v1alpha1.PhasePending, "PodPending", "creating the first pod")
-		}, time.Millisecond)
-	case v1alpha1.PhasePending, v1alpha1.PhaseRunning:
+		})
+	case v1alpha1.PhasePending, v1alpha1.PhaseRunning, v1alpha1.PhasePausing:
+		return r.follow(ctx, task)
+	case v1alpha1.PhasePaused:
+		return r.update(ctx, task, func() { startNextEpoch(task, "the agent has paused") })
+	case v1alpha1.PhaseResuming:
+		if err := r.deleteOldPods(ctx, task); err != nil {
+			return ctrl.Result{}, err
+		}
 		return r.follow(ctx, task)
 	default:
 		return ctrl.Result{}, nil
@@ -64,12 +76,12 @@ func (r *AgentTaskReconciler) follow(ctx context.Context, task *v1alpha1.AgentTa
 	pod := &corev1.Pod{}
 	err := r.Get(ctx, client.ObjectKey{Namespace: task.Namespace, Name: task.Status.PodName}, pod)
 	if apierrors.IsNotFound(err) {
-		if task.Status.Phase == v1alpha1.PhaseRunning {
-			return r.update(ctx, task, func() {
-				setPhase(task, v1alpha1.PhaseLost, "PodGone", "the pod disappeared before the task finished")
-			}, 0)
+		if task.Status.Phase == v1alpha1.PhasePending || task.Status.Phase == v1alpha1.PhaseResuming {
+			return r.createPod(ctx, task)
 		}
-		return r.createPod(ctx, task)
+		return r.update(ctx, task, func() {
+			setPhase(task, v1alpha1.PhaseLost, "PodGone", "the pod disappeared before the task finished")
+		})
 	}
 	if err != nil {
 		return ctrl.Result{}, err
@@ -77,32 +89,98 @@ func (r *AgentTaskReconciler) follow(ctx context.Context, task *v1alpha1.AgentTa
 	if !metav1.IsControlledBy(pod, task) {
 		return r.update(ctx, task, func() {
 			setPhase(task, v1alpha1.PhaseFailed, "PodNameTaken", fmt.Sprintf("pod %s exists but belongs to something else", pod.Name))
-		}, 0)
+		})
 	}
 
-	var step *int64
+	var status *agent.Status
 	if pod.Status.Phase == corev1.PodRunning {
-		step = r.currentStep(ctx, task, pod)
-	}
-	next := pollInterval
-	if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
-		next = 0
+		status = r.askAgent(ctx, task, pod)
 	}
 	return r.update(ctx, task, func() {
 		task.Status.NodeName = pod.Spec.NodeName
-		if step != nil {
-			task.Status.LastCheckpointStep = step
+		if status != nil && status.Step != nil {
+			task.Status.LastCheckpointStep = status.Step
 		}
+		move := moveReason(task, pod)
 		switch pod.Status.Phase {
 		case corev1.PodSucceeded, corev1.PodFailed:
-			finish(task, pod)
+			finish(task, pod, move != "")
 		case corev1.PodRunning:
-			setPhase(task, v1alpha1.PhaseRunning, "PodRunning", "the agent is running")
+			advance(task, status, move)
 		default:
+			if move != "" {
+				startNextEpoch(task, move)
+				return
+			}
 			reason, message := pendingReason(pod)
 			setPhase(task, task.Status.Phase, reason, message)
 		}
-	}, next)
+	})
+}
+
+func moveReason(task *v1alpha1.AgentTask, pod *corev1.Pod) string {
+	if task.Annotations[MoveAnnotation] == strconv.FormatInt(task.Status.Epoch, 10) {
+		return "a move was requested"
+	}
+	if image, known := pod.Annotations[ImageAnnotation]; known && image != task.Spec.Image {
+		return "the image changed"
+	}
+	return ""
+}
+
+func advance(task *v1alpha1.AgentTask, status *agent.Status, move string) {
+	switch {
+	case task.Status.Phase == v1alpha1.PhasePausing:
+		if status != nil && status.State == agent.StatePaused {
+			setPhase(task, v1alpha1.PhasePaused, "AgentPaused", "the agent saved its progress and stopped")
+		} else if pauseTimeLeft(task) < -pauseMargin {
+			setPhase(task, v1alpha1.PhaseLost, "PauseTimedOut", "the agent did not pause in time")
+		}
+	case move != "":
+		now := metav1.Now()
+		task.Status.PauseStartedAt = &now
+		setPhase(task, v1alpha1.PhasePausing, "MoveRequested", move)
+	case task.Status.Phase == v1alpha1.PhaseResuming && (status == nil || status.State == agent.StateStarting):
+		setPhase(task, v1alpha1.PhaseResuming, "AgentStarting", "waiting for the agent to take over the task")
+	default:
+		setPhase(task, v1alpha1.PhaseRunning, "PodRunning", "the agent is running")
+	}
+}
+
+func pauseTimeLeft(task *v1alpha1.AgentTask) time.Duration {
+	deadline := time.Duration(task.Spec.PauseDeadlineSeconds) * time.Second
+	if task.Status.PauseStartedAt == nil {
+		return deadline
+	}
+	return deadline - time.Since(task.Status.PauseStartedAt.Time)
+}
+
+func startNextEpoch(task *v1alpha1.AgentTask, why string) {
+	task.Status.Epoch++
+	task.Status.Moves++
+	task.Status.PodName = podName(task, task.Status.Epoch)
+	task.Status.PauseStartedAt = nil
+	setPhase(task, v1alpha1.PhaseResuming, "PodPending", why+", creating the next pod")
+}
+
+func (r *AgentTaskReconciler) deleteOldPods(ctx context.Context, task *v1alpha1.AgentTask) error {
+	pods := &corev1.PodList{}
+	if err := r.List(ctx, pods, client.InNamespace(task.Namespace), client.MatchingLabels{TaskLabel: task.Name}); err != nil {
+		return err
+	}
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		epoch, err := strconv.ParseInt(pod.Labels[EpochLabel], 10, 64)
+		ended := pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
+		if err != nil || epoch >= task.Status.Epoch || ended || !pod.DeletionTimestamp.IsZero() || !metav1.IsControlledBy(pod, task) {
+			continue
+		}
+		if err := r.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		log.FromContext(ctx).Info("deleted old pod", "pod", pod.Name)
+	}
+	return nil
 }
 
 func (r *AgentTaskReconciler) createPod(ctx context.Context, task *v1alpha1.AgentTask) (ctrl.Result, error) {
@@ -115,28 +193,35 @@ func (r *AgentTaskReconciler) createPod(ctx context.Context, task *v1alpha1.Agen
 	case apierrors.IsInvalid(err):
 		return r.update(ctx, task, func() {
 			setPhase(task, v1alpha1.PhaseFailed, "InvalidPod", err.Error())
-		}, 0)
+		})
 	default:
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: pollInterval}, nil
+	return ctrl.Result{RequeueAfter: movePollInterval}, nil
 }
 
-func (r *AgentTaskReconciler) currentStep(ctx context.Context, task *v1alpha1.AgentTask, pod *corev1.Pod) *int64 {
+func (r *AgentTaskReconciler) askAgent(ctx context.Context, task *v1alpha1.AgentTask, pod *corev1.Pod) *agent.Status {
 	if pod.Status.PodIP == "" {
 		return nil
 	}
-	status, err := r.GetAgentStatus(ctx, pod.Status.PodIP, task.Spec.ControlPort)
+	var status *agent.Status
+	var err error
+	if task.Status.Phase == v1alpha1.PhasePausing {
+		status, err = r.PauseAgent(ctx, pod.Status.PodIP, task.Spec.ControlPort, max(0, pauseTimeLeft(task)))
+	} else {
+		status, err = r.GetAgentStatus(ctx, pod.Status.PodIP, task.Spec.ControlPort)
+	}
 	if err != nil {
 		log.FromContext(ctx).V(1).Info("agent did not answer", "pod", pod.Name, "error", err.Error())
 		return nil
 	}
-	return stepOf(task, status)
+	if !isFrom(task, status) {
+		return nil
+	}
+	return status
 }
 
-func (r *AgentTaskReconciler) update(
-	ctx context.Context, task *v1alpha1.AgentTask, change func(), next time.Duration,
-) (ctrl.Result, error) {
+func (r *AgentTaskReconciler) update(ctx context.Context, task *v1alpha1.AgentTask, change func()) (ctrl.Result, error) {
 	before := task.DeepCopy()
 	change()
 	if !equality.Semantic.DeepEqual(before.Status, task.Status) {
@@ -147,24 +232,39 @@ func (r *AgentTaskReconciler) update(
 			}
 			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
-		if before.Status.Phase != task.Status.Phase {
-			log.FromContext(ctx).Info("phase changed", "from", before.Status.Phase, "to", task.Status.Phase)
-		}
 	}
-	return ctrl.Result{RequeueAfter: next}, nil
+	changed := before.Status.Phase != task.Status.Phase
+	if changed {
+		log.FromContext(ctx).Info("phase changed", "from", before.Status.Phase, "to", task.Status.Phase, "epoch", task.Status.Epoch)
+	}
+	switch {
+	case !inProgress(task.Status.Phase):
+		return ctrl.Result{}, nil
+	case changed:
+		return ctrl.Result{RequeueAfter: time.Millisecond}, nil
+	case task.Status.Phase == v1alpha1.PhasePausing || task.Status.Phase == v1alpha1.PhaseResuming:
+		return ctrl.Result{RequeueAfter: movePollInterval}, nil
+	default:
+		return ctrl.Result{RequeueAfter: pollInterval}, nil
+	}
 }
 
-func stepOf(task *v1alpha1.AgentTask, status *agent.Status) *int64 {
-	if status.TaskID != taskID(task) || status.Epoch != task.Status.Epoch {
-		return nil
+func isFrom(task *v1alpha1.AgentTask, status *agent.Status) bool {
+	return status.TaskID == taskID(task) && status.Epoch == task.Status.Epoch
+}
+
+func inProgress(phase v1alpha1.AgentTaskPhase) bool {
+	switch phase {
+	case v1alpha1.PhasePending, v1alpha1.PhaseRunning, v1alpha1.PhasePausing, v1alpha1.PhasePaused, v1alpha1.PhaseResuming:
+		return true
 	}
-	return status.Step
+	return false
 }
 
 func setPhase(task *v1alpha1.AgentTask, phase v1alpha1.AgentTaskPhase, reason, message string) {
 	task.Status.Phase = phase
 	progressing := metav1.ConditionFalse
-	if phase == v1alpha1.PhasePending || phase == v1alpha1.PhaseRunning {
+	if inProgress(phase) {
 		progressing = metav1.ConditionTrue
 	}
 	meta.SetStatusCondition(&task.Status.Conditions, metav1.Condition{
@@ -190,7 +290,7 @@ func pendingReason(pod *corev1.Pod) (string, string) {
 	return "PodPending", "waiting for the pod to start"
 }
 
-func finish(task *v1alpha1.AgentTask, pod *corev1.Pod) {
+func finish(task *v1alpha1.AgentTask, pod *corev1.Pod, moving bool) {
 	var ended *corev1.ContainerStateTerminated
 	for _, container := range pod.Status.ContainerStatuses {
 		if container.Name == containerName {
@@ -205,8 +305,8 @@ func finish(task *v1alpha1.AgentTask, pod *corev1.Pod) {
 	detail := strings.TrimSpace(ended.Message)
 	report := &agent.Status{}
 	if json.Unmarshal([]byte(ended.Message), report) == nil {
-		if step := stepOf(task, report); step != nil {
-			task.Status.LastCheckpointStep = step
+		if isFrom(task, report) && report.Step != nil {
+			task.Status.LastCheckpointStep = report.Step
 		}
 		detail = report.Detail
 	}
@@ -216,6 +316,8 @@ func finish(task *v1alpha1.AgentTask, pod *corev1.Pod) {
 		setPhase(task, v1alpha1.PhaseSucceeded, "Finished", "the agent finished the task")
 	case code == agent.ExitNeedsAttention:
 		setPhase(task, v1alpha1.PhaseNeedsAttention, "UncertainToolCall", detail)
+	case code == agent.ExitPaused && (moving || task.Status.Phase == v1alpha1.PhasePausing):
+		setPhase(task, v1alpha1.PhasePaused, "AgentPaused", "the agent saved its progress and stopped")
 	case code == agent.ExitPaused:
 		setPhase(task, v1alpha1.PhaseLost, "AgentPaused", "the agent was told to stop before the task finished")
 	case code == agent.ExitStale:
@@ -229,7 +331,9 @@ func finish(task *v1alpha1.AgentTask, pod *corev1.Pod) {
 
 func (r *AgentTaskReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&v1alpha1.AgentTask{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		For(&v1alpha1.AgentTask{}, builder.WithPredicates(predicate.Or(
+			predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{},
+		))).
 		Owns(&corev1.Pod{}).
 		Named("agenttask").
 		Complete(r)

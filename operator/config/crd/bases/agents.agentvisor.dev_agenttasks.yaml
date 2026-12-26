@@ -226,6 +226,9 @@ spec:
                 type: integer
               nodeName:
                 type: string
+              pauseStartedAt:
+                format: date-time
+                type: string
               phase:
                 enum:
                 - Pending

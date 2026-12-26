@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -23,6 +24,7 @@ type scenario struct {
 	t      *testing.T
 	key    client.ObjectKey
 	answer func() (*agent.Status, error)
+	pauses int
 }
 
 func start(t *testing.T, name string, change func(*v1alpha1.AgentTask)) *scenario {
@@ -32,7 +34,7 @@ func start(t *testing.T, name string, change func(*v1alpha1.AgentTask)) *scenari
 		change(task)
 	}
 	create(t, task)
-	return &scenario{t, client.ObjectKeyFromObject(task), func() (*agent.Status, error) {
+	return &scenario{t: t, key: client.ObjectKeyFromObject(task), answer: func() (*agent.Status, error) {
 		return nil, errors.New("no answer")
 	}}
 }
@@ -40,6 +42,9 @@ func start(t *testing.T, name string, change func(*v1alpha1.AgentTask)) *scenari
 func (s *scenario) reconcile() ctrl.Result {
 	s.t.Helper()
 	r := &AgentTaskReconciler{Client: k8s, GetAgentStatus: func(context.Context, string, int32) (*agent.Status, error) {
+		return s.answer()
+	}, PauseAgent: func(context.Context, string, int32, time.Duration) (*agent.Status, error) {
+		s.pauses++
 		return s.answer()
 	}}
 	result, err := r.Reconcile(s.t.Context(), ctrl.Request{NamespacedName: s.key})
@@ -61,7 +66,7 @@ func (s *scenario) task() *v1alpha1.AgentTask {
 func (s *scenario) pod() *corev1.Pod {
 	s.t.Helper()
 	pod := &corev1.Pod{}
-	if err := k8s.Get(s.t.Context(), client.ObjectKey{Namespace: "default", Name: s.key.Name + "-e1"}, pod); err != nil {
+	if err := k8s.Get(s.t.Context(), client.ObjectKey{Namespace: "default", Name: s.task().Status.PodName}, pod); err != nil {
 		s.t.Fatal(err)
 	}
 	return pod

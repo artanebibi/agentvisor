@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,6 +19,11 @@ const (
 	ExitNeedsAttention = 12
 )
 
+const (
+	StateStarting = "starting"
+	StatePaused   = "paused"
+)
+
 type Status struct {
 	TaskID string `json:"task_id"`
 	Epoch  int64  `json:"epoch"`
@@ -29,8 +35,20 @@ type Status struct {
 var client = &http.Client{Timeout: 2 * time.Second}
 
 func GetStatus(ctx context.Context, ip string, port int32) (*Status, error) {
-	url := "http://" + net.JoinHostPort(ip, strconv.Itoa(int(port))) + "/status"
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	return call(ctx, http.MethodGet, ip, port, "/status", nil, http.StatusOK)
+}
+
+func Pause(ctx context.Context, ip string, port int32, deadline time.Duration) (*Status, error) {
+	body, err := json.Marshal(map[string]float64{"deadline_seconds": deadline.Seconds()})
+	if err != nil {
+		return nil, err
+	}
+	return call(ctx, http.MethodPost, ip, port, "/pause", body, http.StatusAccepted)
+}
+
+func call(ctx context.Context, method, ip string, port int32, path string, body []byte, want int) (*Status, error) {
+	url := "http://" + net.JoinHostPort(ip, strconv.Itoa(int(port))) + path
+	request, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -39,9 +57,12 @@ func GetStatus(ctx context.Context, ip string, port int32) (*Status, error) {
 		return nil, err
 	}
 	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
+	if response.StatusCode != want {
 		return nil, fmt.Errorf("agent answered %s", response.Status)
 	}
 	status := &Status{}
-	return status, json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(status)
+	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(status); err != nil {
+		return nil, err
+	}
+	return status, nil
 }

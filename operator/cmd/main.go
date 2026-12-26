@@ -50,6 +50,7 @@ func main() {
 	fail((&controller.AgentTaskReconciler{
 		Client:         mgr.GetClient(),
 		GetAgentStatus: agent.GetStatus,
+		PauseAgent:     agent.Pause,
 	}).SetupWithManager(mgr), "cannot create the AgentTask controller")
 	// +kubebuilder:scaffold:builder
 
