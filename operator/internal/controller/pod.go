@@ -1,0 +1,75 @@
+package controller
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+
+	"github.com/artanebibi/agentvisor/operator/api/v1alpha1"
+)
+
+const (
+	TaskLabel          = "agents.agentvisor.dev/task"
+	EpochLabel         = "agents.agentvisor.dev/epoch"
+	containerName      = "agent"
+	shutdownMarginSecs = 10
+)
+
+func podName(task *v1alpha1.AgentTask, epoch int64) string {
+	return fmt.Sprintf("%s-e%d", task.Name, epoch)
+}
+
+func taskID(task *v1alpha1.AgentTask) string {
+	return fmt.Sprintf("%s-%s", task.Name, task.UID)
+}
+
+func newPod(task *v1alpha1.AgentTask) *corev1.Pod {
+	epoch := strconv.FormatInt(task.Status.Epoch, 10)
+	input := "{}"
+	if task.Spec.Input != nil && len(task.Spec.Input.Raw) > 0 {
+		input = string(task.Spec.Input.Raw)
+	}
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      podName(task, task.Status.Epoch),
+			Namespace: task.Namespace,
+			Labels:    map[string]string{TaskLabel: task.Name, EpochLabel: epoch},
+			OwnerReferences: []metav1.OwnerReference{
+				*metav1.NewControllerRef(task, v1alpha1.GroupVersion.WithKind("AgentTask")),
+			},
+		},
+		Spec: corev1.PodSpec{
+			RestartPolicy:                 corev1.RestartPolicyNever,
+			NodeSelector:                  task.Spec.NodeSelector,
+			AutomountServiceAccountToken:  ptr.To(false),
+			EnableServiceLinks:            ptr.To(false),
+			TerminationGracePeriodSeconds: ptr.To(int64(task.Spec.PauseDeadlineSeconds) + shutdownMarginSecs),
+			Containers: []corev1.Container{{
+				Name:                     containerName,
+				Image:                    task.Spec.Image,
+				Resources:                task.Spec.Resources,
+				TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+				Ports:                    []corev1.ContainerPort{{Name: "control", ContainerPort: task.Spec.ControlPort}},
+				Env: []corev1.EnvVar{
+					{Name: "AGENTVISOR_TASK_ID", Value: taskID(task)},
+					{Name: "AGENTVISOR_EPOCH", Value: epoch},
+					{Name: "AGENTVISOR_INPUT", Value: escapeEnv(input)},
+					{Name: "AGENTVISOR_CONTROL_PORT", Value: strconv.Itoa(int(task.Spec.ControlPort))},
+					{Name: "AGENTVISOR_SIGTERM_DEADLINE_SECONDS", Value: strconv.Itoa(int(task.Spec.PauseDeadlineSeconds))},
+					{Name: "DATABASE_URL", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: task.Spec.DatabaseSecretRef.Name},
+						Key:                  task.Spec.DatabaseSecretRef.Key,
+					}}},
+				},
+			}},
+		},
+	}
+}
+
+func escapeEnv(value string) string {
+	return strings.ReplaceAll(value, "$(", "$$(")
+}

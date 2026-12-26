@@ -13,6 +13,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	agentsv1alpha1 "github.com/artanebibi/agentvisor/operator/api/v1alpha1"
+	"github.com/artanebibi/agentvisor/operator/internal/agent"
 	"github.com/artanebibi/agentvisor/operator/internal/controller"
 	// +kubebuilder:scaffold:imports
 )
@@ -47,8 +48,8 @@ func main() {
 	fail(err, "cannot create the manager")
 
 	fail((&controller.AgentTaskReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:         mgr.GetClient(),
+		GetAgentStatus: agent.GetStatus,
 	}).SetupWithManager(mgr), "cannot create the AgentTask controller")
 	// +kubebuilder:scaffold:builder
 

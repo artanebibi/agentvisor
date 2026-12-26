@@ -1,3 +1,4 @@
+import json
 import os
 import signal
 import socket
@@ -20,6 +21,15 @@ EXIT_STALE = 11
 EXIT_NEEDS_ATTENTION = 12
 
 
+def _report(control: Control) -> None:
+    path = os.getenv("AGENTVISOR_TERMINATION_LOG", "/dev/termination-log")
+    if os.path.exists(path):
+        status = control.status()
+        status["detail"] = str(status.get("detail", ""))[:1000]
+        with open(path, "w") as file:
+            json.dump(status, file)
+
+
 def _exit_on_sigterm(control: Control, deadline_seconds: float) -> None:
     def shut_down():
         control.stop.set()
@@ -27,6 +37,7 @@ def _exit_on_sigterm(control: Control, deadline_seconds: float) -> None:
         while control.status()["state"] == "pausing":
             threading.Event().wait(0.05)
         if control.status()["step_abandoned"]:
+            _report(control)
             os._exit(EXIT_PAUSED)
 
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=shut_down, daemon=True).start())
@@ -50,6 +61,7 @@ def run_or_resume(
             control.stop.wait()
         return code
     finally:
+        _report(control)
         set_session(None)
         server.shutdown()
         server.server_close()

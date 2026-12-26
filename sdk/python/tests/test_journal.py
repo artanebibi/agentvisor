@@ -107,7 +107,10 @@ def killed_tool(**options):
     return node, seen
 
 
-def test_uncertain_call_stops_the_run_and_reports_it(run, capsys, query, task_id):
+def test_uncertain_call_stops_the_run_and_reports_it(run, capsys, query, task_id, tmp_path, monkeypatch):
+    report = tmp_path / "termination-log"
+    report.touch()
+    monkeypatch.setenv("AGENTVISOR_TERMINATION_LOG", str(report))
     node, seen = killed_tool()
     with pytest.raises(Killed):
         run(graph_of(node))
@@ -116,6 +119,9 @@ def test_uncertain_call_stops_the_run_and_reports_it(run, capsys, query, task_id
     assert len(seen) == 1
     assert "send at step 1" in json.loads(capsys.readouterr().out.splitlines()[-1])["detail"]
     assert query("SELECT status FROM tool_journal WHERE task_id = %s", task_id) == [("intended",)]
+    status = json.loads(report.read_text())
+    assert (status["state"], status["epoch"], status["step"]) == ("needs_attention", 2, 0)
+    assert "send at step 1" in status["detail"]
 
 
 def test_uncertain_call_is_not_hidden_by_a_broad_except(run):

@@ -17,10 +17,10 @@ else
 endif
 .SHELLFLAGS := -eu -o pipefail -c
 
-.PHONY: help cluster stop start clean images mocks pod-kill test test-sdk test-pipeline test-mocks test-operator operator-tools deploy postgres monitoring grafana
+.PHONY: help cluster stop start clean images mocks pod-kill test test-sdk test-pipeline test-mocks test-operator operator-tools operator deploy postgres monitoring grafana
 
 help:
-	@echo "targets: cluster stop start clean images mocks pod-kill test deploy postgres monitoring grafana"
+	@echo "targets: cluster stop start clean images mocks pod-kill test operator deploy postgres monitoring grafana"
 
 cluster:
 	@mkdir -p .kube
@@ -91,3 +91,8 @@ operator-tools:
 
 test-operator: operator-tools
 	$(OPERATOR_TOOLS) make test
+
+operator:
+	kubectl apply -k operator/config/default
+	kubectl rollout restart deployment/agentvisor-controller-manager -n agentvisor-system
+	kubectl rollout status deployment/agentvisor-controller-manager -n agentvisor-system --timeout=120s
