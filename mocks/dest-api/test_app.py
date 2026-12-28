@@ -106,3 +106,20 @@ def test_metrics_survive_a_reset(keyed_client):
     assert "dest_writes_total 2" in lines
     assert "dest_duplicate_writes_total 1" in lines
     assert "dest_replayed_writes_total 1" in lines
+
+
+def test_next_write_can_be_held(client):
+    send(client, "a")
+    client.post("/hold", params={"seconds": 0.2})
+    assert client.get("/history").json()["holding"] is False
+    start = time.monotonic()
+    send(client, "b")
+    assert time.monotonic() - start >= 0.2
+    start = time.monotonic()
+    send(client, "c")
+    assert time.monotonic() - start < 0.2
+    history = client.get("/history").json()
+    assert history["holding"] is True
+    assert [write["write_id"] for write in history["writes"]] == ["a", "b", "c"]
+    client.post("/reset")
+    assert client.get("/history").json() == {"holding": False, "writes": []}

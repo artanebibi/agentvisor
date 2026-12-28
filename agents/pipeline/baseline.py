@@ -1,4 +1,6 @@
 import os
+import signal
+import threading
 import time
 
 from agentvisor_sdk import log
@@ -18,6 +20,8 @@ def create_tables(checkpointer: PostgresSaver) -> None:
 
 
 def run_plain(build, task_id: str, initial_state: dict) -> int:
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, lambda *_: os._exit(128 + signal.SIGTERM))
     with PostgresSaver.from_conn_string(os.environ["DATABASE_URL"]) as checkpointer:
         create_tables(checkpointer)
         run_graph(build(checkpointer), task_id, initial_state)

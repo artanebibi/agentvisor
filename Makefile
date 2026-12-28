@@ -18,10 +18,10 @@ else
 endif
 .SHELLFLAGS := -eu -o pipefail -c
 
-.PHONY: help cluster stop start clean images mocks pod-kill drain crash node-loss spot test test-sdk test-pipeline test-mocks test-operator operator-tools operator deploy postgres cert-manager monitoring grafana
+.PHONY: help cluster stop start clean images mocks pod-kill drain crash node-loss spot e2e summary test test-sdk test-pipeline test-mocks test-operator operator-tools operator deploy postgres cert-manager monitoring grafana
 
 help:
-	@echo "targets: cluster stop start clean images mocks pod-kill drain crash node-loss spot test operator deploy postgres cert-manager monitoring grafana"
+	@echo "targets: cluster stop start clean images mocks pod-kill drain crash node-loss spot e2e summary test operator deploy postgres cert-manager monitoring grafana"
 
 cluster:
 	@mkdir -p .kube
@@ -94,6 +94,16 @@ node-loss:
 
 spot:
 	uv run --no-project --python 3.12 test/e2e/spot.py
+
+SCENARIO ?= all
+MODE     ?= both
+RUNS     ?= 1
+
+e2e:
+	uv run --no-project --python 3.12 test/e2e/run.py --scenario $(SCENARIO) --mode $(MODE) --runs $(RUNS)
+
+summary:
+	uv run --no-project --python 3.12 --with matplotlib==3.11.2 test/e2e/summary.py
 
 test: test-sdk test-pipeline test-mocks test-operator
 
