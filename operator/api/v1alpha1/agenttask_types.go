@@ -56,6 +56,9 @@ type AgentTaskSpec struct {
 	PauseDeadlineSeconds int32 `json:"pauseDeadlineSeconds,omitempty"`
 
 	// +optional
+	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
+
+	// +optional
 	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
 
 	// +optional

@@ -57,6 +57,7 @@ func newPod(task *v1alpha1.AgentTask) *corev1.Pod {
 				Resources:                task.Spec.Resources,
 				TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 				Ports:                    []corev1.ContainerPort{{Name: "control", ContainerPort: task.Spec.ControlPort}},
+				EnvFrom:                  task.Spec.EnvFrom,
 				Env: []corev1.EnvVar{
 					{Name: "AGENTVISOR_TASK_ID", Value: taskID(task)},
 					{Name: "AGENTVISOR_EPOCH", Value: epoch},

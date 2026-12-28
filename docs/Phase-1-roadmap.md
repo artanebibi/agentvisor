@@ -69,6 +69,7 @@ spec:
   databaseSecretRef:          # secret holding the database address
     name: postgres-app
     key: uri
+  envFrom: []                 # secrets or config maps the agent needs, such as an LLM API key
   nodeSelector: {}            # which nodes the agent may run on
   controlPort: 8090
   pauseDeadlineSeconds: 60    # max time to reach a clean step after /pause

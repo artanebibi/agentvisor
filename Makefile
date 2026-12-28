@@ -18,10 +18,13 @@ else
 endif
 .SHELLFLAGS := -eu -o pipefail -c
 
-.PHONY: help cluster stop start clean images mocks pod-kill drain crash node-loss spot e2e summary test test-sdk test-pipeline test-mocks test-operator operator-tools operator deploy postgres cert-manager monitoring grafana
+.PHONY: help tools cluster stop start clean images mocks pod-kill drain crash node-loss spot e2e summary gemini-key gemini test test-sdk test-pipeline test-mocks test-operator operator-tools operator deploy postgres cert-manager monitoring grafana
 
 help:
-	@echo "targets: cluster stop start clean images mocks pod-kill drain crash node-loss spot e2e summary test operator deploy postgres cert-manager monitoring grafana"
+	@echo "targets: tools cluster stop start clean images mocks pod-kill drain crash node-loss spot e2e summary gemini-key gemini test operator deploy postgres cert-manager monitoring grafana"
+
+tools:
+	@bash tools.sh .tools/bin
 
 cluster:
 	@mkdir -p .kube
@@ -104,6 +107,19 @@ e2e:
 
 summary:
 	uv run --no-project --python 3.12 --with matplotlib==3.11.2 test/e2e/summary.py
+
+GEMINI_MODEL ?= gemini-3.5-flash-lite
+GEMINI_RPM   ?= 10
+
+gemini-key:
+	@read -rsp "Gemini API key (it will not be shown): " key; echo; \
+	  [ -n "$$key" ] || { echo "no key given"; exit 1; }; \
+	  printf '{"apiVersion":"v1","kind":"Secret","metadata":{"name":"gemini","namespace":"agentvisor"},"stringData":{"GOOGLE_API_KEY":"%s"}}' "$$key" \
+	  | kubectl apply --server-side --force-conflicts -f -
+
+gemini:
+	uv run --no-project --python 3.12 test/e2e/run.py --scenario drain --mode agentvisor --llm $(GEMINI_MODEL) --requests-per-minute $(GEMINI_RPM)
+	uv run --no-project --python 3.12 test/e2e/run.py --scenario node_stopped --mode agentvisor --llm $(GEMINI_MODEL) --requests-per-minute $(GEMINI_RPM)
 
 test: test-sdk test-pipeline test-mocks test-operator
 

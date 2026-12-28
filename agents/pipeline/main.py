@@ -9,10 +9,22 @@ from baseline import run_plain
 from pipeline import Services, build_graph
 
 
+def choose_llm(settings: dict):
+    model = settings.get("llm", "mock")
+    if model == "mock":
+        return MockChatModel(latency_seconds=settings.get("llm_latency_seconds", 0))
+    from langchain_core.rate_limiters import InMemoryRateLimiter
+    from langchain_google_genai import ChatGoogleGenerativeAI
+
+    per_minute = settings.get("llm_requests_per_minute")
+    limiter = InMemoryRateLimiter(requests_per_second=per_minute / 60) if per_minute else None
+    return ChatGoogleGenerativeAI(model=model, rate_limiter=limiter)
+
+
 def main() -> int:
     task_id = os.environ["AGENTVISOR_TASK_ID"]
     settings = task_input()
-    llm = MockChatModel(latency_seconds=settings.get("llm_latency_seconds", 0))
+    llm = choose_llm(settings)
     with httpx.Client(timeout=30) as http:
         services = Services(http, settings["source"], settings["dest"])
         build = partial(build_graph, task_id, settings.get("batches", 40), settings.get("batch_size", 10))

@@ -112,3 +112,12 @@ def test_tasks_do_not_share_progress(run, services):
     run(task="a")
     run(task="b")
     assert len(services.writes) == 2 * BATCHES
+
+
+def test_llm_is_chosen_by_one_setting(monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "not-a-real-key")
+    assert type(main.choose_llm({})).__name__ == "MockChatModel"
+    gemini = main.choose_llm({"llm": "gemini-3.5-flash-lite", "llm_requests_per_minute": 30})
+    assert type(gemini).__name__ == "ChatGoogleGenerativeAI"
+    assert gemini.model.endswith("gemini-3.5-flash-lite")
+    assert gemini.rate_limiter.requests_per_second == 0.5

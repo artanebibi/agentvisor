@@ -47,8 +47,8 @@ def build_graph(
 
     def transform(state: PipelineState) -> PipelineState:
         log("step", node="transform", batch=state["batch"])
-        reply = llm.invoke(f"Summarise these records: {json.dumps(state['records'])}")
-        return {"summary": reply.content}
+        reply = llm.invoke(f"Summarise these records in one sentence: {json.dumps(state['records'])}")
+        return {"summary": str(reply.text)}
 
     def write(state: PipelineState) -> PipelineState:
         log("step", node="write", batch=state["batch"])

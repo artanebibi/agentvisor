@@ -109,6 +109,9 @@ func TestPodIsCreatedOnceWithItsSettings(t *testing.T) {
 	s := start(t, "create", func(task *v1alpha1.AgentTask) {
 		task.Spec.Input = &runtime.RawExtension{Raw: []byte(`{"note":"$(HOME)"}`)}
 		task.Spec.NodeSelector = map[string]string{"pool": "agents"}
+		task.Spec.EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "api-keys"},
+		}}}
 	})
 	for range 4 {
 		s.reconcile()
@@ -136,6 +139,9 @@ func TestPodIsCreatedOnceWithItsSettings(t *testing.T) {
 		t.Fatalf("got env %v, want %v", env, want)
 	}
 	spec := pod.Spec
+	if from := spec.Containers[0].EnvFrom; len(from) != 1 || from[0].SecretRef.Name != "api-keys" {
+		t.Fatalf("unexpected envFrom %+v", from)
+	}
 	if spec.RestartPolicy != corev1.RestartPolicyNever || spec.NodeSelector["pool"] != "agents" || *spec.TerminationGracePeriodSeconds != 70 {
 		t.Fatalf("unexpected pod spec %+v", spec)
 	}

@@ -7,16 +7,18 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 RESULTS = Path(__file__).parent / "results" / "e2e.csv"
+GEMINI_RESULTS = Path(__file__).parent / "results" / "e2e_gemini.csv"
 LOGS = Path(__file__).parent / "logs"
 NAMESPACE = "agentvisor"
 DEST = f"/api/v1/namespaces/{NAMESPACE}/services/dest-api:80/proxy"
 MODES = ("baseline", "agentvisor")
 LONGEST_NORMAL_GAP = 1.0
+GEMINI_BATCHES = 20
 PROBE = """
 import socket, time
 while True:
@@ -67,9 +69,13 @@ class Scenario:
 
 
 class Run:
-    def __init__(self, scenario, mode):
+    def __init__(self, scenario, mode, llm="mock", requests_per_minute=None):
         self.scenario = scenario
         self.setup = SCENARIOS[scenario]
+        self.llm = llm
+        self.requests_per_minute = requests_per_minute
+        if llm != "mock":
+            self.setup = replace(self.setup, batches=GEMINI_BATCHES, timeout=900)
         self.mode = mode
         self.name = f"{scenario.replace('_', '-')}-{mode[0]}-{int(time.time())}"
         label = "agents.agentvisor.dev/task" if mode == "agentvisor" else "batch.kubernetes.io/job-name"
@@ -85,12 +91,16 @@ class Run:
             "dest": "http://dest-api/write",
             "batches": self.setup.batches,
             "llm_latency_seconds": self.setup.llm_latency,
+            "llm": self.llm,
+            "llm_requests_per_minute": self.requests_per_minute,
         }
         if self.mode == "agentvisor":
             path = ROOT / "operator/config/samples/pipeline.yaml"
             task = json.loads(kubectl("create", "--dry-run=client", "-o", "json", "-f", str(path)))
             task["metadata"]["name"] = self.name
             task["spec"].update(input=settings, pauseDeadlineSeconds=self.setup.pause_deadline)
+            if self.llm != "mock":
+                task["spec"]["envFrom"] = [{"secretRef": {"name": "gemini"}}]
             return task
         path = ROOT / "deploy/agent/pipeline-pod.yaml"
         pod = json.loads(kubectl("create", "--dry-run=client", "-o", "json", "-f", str(path)))
@@ -99,6 +109,8 @@ class Run:
             "AGENT_MODE": "baseline",
             "AGENTVISOR_INPUT": json.dumps(settings),
         }
+        if self.llm != "mock":
+            pod["spec"]["containers"][0]["envFrom"] = [{"secretRef": {"name": "gemini"}}]
         for env in pod["spec"]["containers"][0]["env"]:
             env["value"] = values.get(env["name"], env.get("value"))
             if env["value"] is None:
@@ -156,7 +168,7 @@ class Run:
 
     def interrupt_a_write(self, seconds=3):
         dest_post(f"hold?seconds={seconds}")
-        wait_until("a write in progress", lambda: dest_history()["holding"], 30)
+        wait_until("a write in progress", lambda: dest_history()["holding"], 30 if self.llm == "mock" else 300)
 
     def current_pod(self):
         def running():
@@ -233,7 +245,7 @@ class Run:
             "steps_rerun": sum(steps.values()) - len(steps),
             "duplicate_writes": len(applied) - len(set(applied)),
             "stale_writes_rejected": sum(e["event"] == "stale_write_rejected" for e in events),
-            "downtime_seconds": round(sum(gap for gap in gaps if gap > LONGEST_NORMAL_GAP), 1),
+            "downtime_seconds": round(sum(gap for gap in gaps if gap > LONGEST_NORMAL_GAP), 1) if self.llm == "mock" else "",
             "moves": len(self.logs) - 1,
             "seconds": round(seconds, 1),
         }
@@ -365,10 +377,10 @@ SCENARIOS = {
 }
 
 
-def save(row):
-    RESULTS.parent.mkdir(exist_ok=True)
-    new = not RESULTS.exists()
-    with RESULTS.open("a", newline="") as file:
+def save(row, path):
+    path.parent.mkdir(exist_ok=True)
+    new = not path.exists()
+    with path.open("a", newline="") as file:
         writer = csv.DictWriter(file, fieldnames=row, lineterminator="\n")
         if new:
             writer.writeheader()
@@ -380,14 +392,20 @@ def main():
     parser.add_argument("--scenario", choices=["all", *SCENARIOS], default="all")
     parser.add_argument("--mode", choices=["both", *MODES], default="both")
     parser.add_argument("--runs", type=int, default=1)
+    parser.add_argument("--llm", default="mock")
+    parser.add_argument("--requests-per-minute", type=float)
     options = parser.parse_args()
+    if options.llm != "mock" and command("kubectl", "-n", NAMESPACE, "get", "secret", "gemini", check=False).returncode != 0:
+        sys.exit("there is no Gemini key in the cluster: run `make gemini-key` first")
 
     scenarios = SCENARIOS if options.scenario == "all" else [options.scenario]
     modes = MODES if options.mode == "both" else [options.mode]
     broken = 0
     for _, scenario, mode in itertools.product(range(options.runs), scenarios, modes):
-        row = Run(scenario, mode).measure()
-        save(row)
+        row = Run(scenario, mode, options.llm, options.requests_per_minute).measure()
+        if options.llm != "mock":
+            row["llm"] = options.llm
+        save(row, RESULTS if options.llm == "mock" else GEMINI_RESULTS)
         print("  ".join(f"{key}={value}" for key, value in row.items() if key != "time"), flush=True)
         if mode == "agentvisor":
             broken += not row["completed"] or row["steps_lost"] != 0 or row["duplicate_writes"] != 0
