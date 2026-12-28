@@ -1,5 +1,6 @@
 .tools/
 .kube/
+.pki/
 .venv/
 __pycache__/
 .pytest_cache/

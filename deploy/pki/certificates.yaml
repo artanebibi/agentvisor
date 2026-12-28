@@ -1,0 +1,34 @@
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: agentvisor-ca
+  namespace: agentvisor-system
+spec:
+  ca:
+    secretName: agentvisor-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: agentvisor-peer-tls
+  namespace: agentvisor-system
+spec:
+  secretName: agentvisor-peer-tls
+  commonName: CLUSTER
+  dnsNames: [CLUSTER-worker]
+  usages: [server auth, client auth]
+  privateKey: {rotationPolicy: Always}
+  issuerRef: {name: agentvisor-ca}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: agentvisor-witness-tls
+  namespace: agentvisor-system
+spec:
+  secretName: agentvisor-witness-tls
+  commonName: CLUSTER
+  dnsNames: [CLUSTER]
+  usages: [client auth]
+  privateKey: {rotationPolicy: Always}
+  issuerRef: {name: agentvisor-ca}

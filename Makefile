@@ -2,13 +2,15 @@ CLUSTER    := agentvisor
 CNPG_CHART := 0.30.0
 KPS_CHART  := 96.9.1
 CERT_CHART := v1.22.0
+ETCD_IMAGE := gcr.io/etcd-development/etcd:v3.7.5
 
 IMAGES     := agents/pipeline=pipeline-agent mocks/source-api=source-api mocks/dest-api=dest-api operator=operator
 
 OPERATOR_TOOLS := docker run --rm -v "$(CURDIR)/operator:/src" -v agentvisor-go:/go/pkg -v agentvisor-gocache:/root/.cache agentvisor/operator-tools:dev
 
 export MSYS_NO_PATHCONV := 1
-export KUBECONFIG := $(CURDIR)/.kube/config
+export KUBECONFIG := $(CURDIR)/.kube/$(if $(filter agentvisor,$(CLUSTER)),config,$(CLUSTER))
+export HELM_CACHE_HOME := $(CURDIR)/.kube/helm-$(CLUSTER)
 ifeq ($(OS),Windows_NT)
   SHELL := C:/PROGRA~1/Git/bin/bash.exe
   export PATH := $(CURDIR)/.tools/bin;$(PATH);$(LOCALAPPDATA)/Kiri/bin
@@ -18,17 +20,18 @@ else
 endif
 .SHELLFLAGS := -eu -o pipefail -c
 
-.PHONY: help tools cluster stop start clean images mocks pod-kill drain crash node-loss spot e2e summary gemini-key gemini test test-sdk test-pipeline test-mocks test-operator operator-tools operator deploy postgres cert-manager monitoring grafana
+.PHONY: clusters deploy-all peer-certs witness external pki stop-all start-all clean-all two-clusters help tools cluster stop start clean images mocks pod-kill drain crash node-loss spot e2e summary gemini-key gemini test test-sdk test-pipeline test-mocks test-operator operator-tools operator deploy postgres cert-manager monitoring grafana
 
 help:
 	@echo "targets: tools cluster stop start clean images mocks pod-kill drain crash node-loss spot e2e summary gemini-key gemini test operator deploy postgres cert-manager monitoring grafana"
+	@echo "two clusters: clusters deploy-all two-clusters witness external stop-all start-all clean-all, and stop-east start-east stop-west start-west"
 
 tools:
 	@bash tools.sh .tools/bin
 
 cluster:
 	@mkdir -p .kube
-	kind create cluster --config deploy/kind/cluster.yaml --wait 120s
+	kind create cluster --name $(CLUSTER) --config deploy/kind/$(if $(filter agentvisor,$(CLUSTER)),cluster,pair).yaml --wait 120s
 	kubectl wait --for=condition=Ready nodes --all --timeout=120s
 
 stop:
@@ -41,6 +44,63 @@ start:
 
 clean:
 	kind delete cluster --name $(CLUSTER)
+
+clusters: pki
+	$(MAKE) cluster CLUSTER=east
+	$(MAKE) cluster CLUSTER=west
+	$(MAKE) witness external
+
+pki:
+	@bash deploy/pki/create.sh .pki
+
+witness: pki
+	docker rm -f agentvisor-witness >/dev/null 2>&1 || true
+	docker run -d --name agentvisor-witness --network kind -p 127.0.0.1:12379:2379 \
+	  -v agentvisor-witness:/data -v "$(CURDIR)/.pki/witness:/pki:ro" $(ETCD_IMAGE) etcd \
+	  --name witness --data-dir /data \
+	  --listen-client-urls https://0.0.0.0:2379 --advertise-client-urls https://agentvisor-witness:2379 \
+	  --client-cert-auth --trusted-ca-file /pki/ca.crt --cert-file /pki/tls.crt --key-file /pki/tls.key
+
+external:
+	docker build -q -t agentvisor/source-api:dev mocks/source-api
+	docker build -q -t agentvisor/dest-api:dev mocks/dest-api
+	docker rm -f agentvisor-source-api agentvisor-dest-api >/dev/null 2>&1 || true
+	docker run -d --name agentvisor-source-api --network kind -p 127.0.0.1:18080:8080 agentvisor/source-api:dev
+	docker run -d --name agentvisor-dest-api --network kind -p 127.0.0.1:18081:8080 -e HONOUR_IDEMPOTENCY_KEY=true agentvisor/dest-api:dev
+
+deploy-all: deploy-east deploy-west
+
+deploy-%:
+	$(MAKE) images CLUSTER=$* IMAGES="agents/pipeline=pipeline-agent operator=operator"
+	$(MAKE) deploy CLUSTER=$*
+	$(MAKE) operator CLUSTER=$*
+	$(MAKE) peer-certs CLUSTER=$*
+
+peer-certs:
+	kubectl create secret tls agentvisor-ca -n agentvisor-system --cert=.pki/ca/tls.crt --key=.pki/ca/tls.key --dry-run=client -o yaml | kubectl apply -f -
+	sed 's/CLUSTER/$(CLUSTER)/g' deploy/pki/certificates.yaml | kubectl apply -f -
+	kubectl wait --for=condition=Ready certificate/agentvisor-peer-tls certificate/agentvisor-witness-tls -n agentvisor-system --timeout=60s
+
+stop-%:
+	$(MAKE) stop CLUSTER=$*
+
+start-%:
+	$(MAKE) start CLUSTER=$*
+
+stop-all: stop-east stop-west
+	docker stop agentvisor-witness agentvisor-source-api agentvisor-dest-api
+
+start-all: start-east start-west
+	docker start agentvisor-witness agentvisor-source-api agentvisor-dest-api
+
+clean-all:
+	$(MAKE) clean CLUSTER=east
+	$(MAKE) clean CLUSTER=west
+	docker rm -f agentvisor-witness agentvisor-source-api agentvisor-dest-api
+	docker volume rm agentvisor-witness
+
+two-clusters:
+	uv run --no-project --python 3.12 test/e2e/two_clusters.py
 
 images:
 	@for entry in $(IMAGES); do \

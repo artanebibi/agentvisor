@@ -129,9 +129,11 @@ All nine scenarios and the method are in [summary.md](test/e2e/results/summary.m
 | Phase | Scope | Status |
 |---|---|---|
 | **1** | LangGraph agents survive drains, scale-down, spot reclaims, killed pods and dead nodes within one cluster | **Done** |
-| **Later** | Other clusters, other model providers, other agent frameworks, live chat sessions | Not started |
+| **2** | Agents move between two independent clusters, and survive the loss of a whole cluster | Planned |
+| **3** | Switching model providers | Planned |
+| **4** | Switching agent frameworks | Planned |
 
-The details of Phase 1 are in the [roadmap](docs/Phase-1-roadmap.md).
+The details are in the roadmaps for [Phase 1](docs/Phase-1-roadmap.md) and [Phase 2](docs/Phase-2-roadmap.md).
 
 ## Run it yourself
 
