@@ -37,7 +37,8 @@ const (
 var ownershipChanged = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
 	before, was := e.ObjectOld.(*v1alpha1.AgentTask)
 	after, is := e.ObjectNew.(*v1alpha1.AgentTask)
-	return was && is && before.Status.GrantedEpoch != after.Status.GrantedEpoch
+	return was && is && (before.Status.GrantedEpoch != after.Status.GrantedEpoch ||
+		before.Status.Migration != after.Status.Migration || before.Status.OwnerCluster != after.Status.OwnerCluster)
 }}
 
 type AgentTaskReconciler struct {
@@ -65,15 +66,27 @@ func (r *AgentTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	case "":
 		return r.update(ctx, task, func() {
 			task.Status.TaskID = taskID(task)
-			task.Status.Epoch = 1
-			task.Status.PodName = podName(task, 1)
+			task.Status.Epoch = max(1, adoptedEpoch(task))
+			task.Status.PodName = podName(task, task.Status.Epoch)
+			if adoptedEpoch(task) != 0 {
+				setPhase(task, v1alpha1.PhaseResuming, "PodPending", "the task came from another cluster")
+				return
+			}
 			setPhase(task, v1alpha1.PhasePending, "PodPending", "creating the first pod")
 		})
 	case v1alpha1.PhasePending, v1alpha1.PhaseRunning, v1alpha1.PhasePausing:
 		return r.follow(ctx, task)
+	case v1alpha1.PhaseMovedAway:
+		return r.movedAway(ctx, task)
 	case v1alpha1.PhasePaused:
+		if task.Status.Migration != "" {
+			return ctrl.Result{}, nil
+		}
 		return r.update(ctx, task, func() { startNextEpoch(task, "the agent has paused") })
 	case v1alpha1.PhaseLost:
+		if task.Status.Migration != "" {
+			return r.update(ctx, task, func() { pausedWithoutPod(task) })
+		}
 		if at := task.Status.RestartAt; at != nil && time.Until(at.Time) > 0 {
 			return ctrl.Result{RequeueAfter: time.Until(at.Time)}, nil
 		}
@@ -83,7 +96,7 @@ func (r *AgentTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			startNextEpoch(task, "the agent was lost")
 		})
 	case v1alpha1.PhaseResuming:
-		if err := r.deleteOldPods(ctx, task); err != nil {
+		if err := r.deleteOldPods(ctx, task, task.Status.Epoch); err != nil {
 			return ctrl.Result{}, err
 		}
 		return r.follow(ctx, task)
@@ -92,11 +105,37 @@ func (r *AgentTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 }
 
+func (r *AgentTaskReconciler) movedAway(ctx context.Context, task *v1alpha1.AgentTask) (ctrl.Result, error) {
+	if err := r.deleteOldPods(ctx, task, task.Status.Epoch+1); err != nil {
+		return ctrl.Result{}, err
+	}
+	epoch := adoptedEpoch(task)
+	return r.update(ctx, task, func() {
+		if epoch <= task.Status.Epoch {
+			setPhase(task, v1alpha1.PhaseMovedAway, "MovedAway", fmt.Sprintf("cluster %s owns the task", task.Status.OwnerCluster))
+			return
+		}
+		task.Status.Epoch = epoch
+		task.Status.PodName = podName(task, epoch)
+		task.Status.NodeName = ""
+		task.Status.Counts = v1alpha1.AgentCounts{}
+		task.Status.RestartsWithoutProgress = 0
+		setPhase(task, v1alpha1.PhaseResuming, "PodPending", "the task came back to this cluster")
+	})
+}
+
+func pausedWithoutPod(task *v1alpha1.AgentTask) {
+	setPhase(task, v1alpha1.PhasePaused, "NoAgent", "no agent is running, the task can move to another cluster")
+}
+
 func (r *AgentTaskReconciler) follow(ctx context.Context, task *v1alpha1.AgentTask) (ctrl.Result, error) {
 	pod := &corev1.Pod{}
 	err := r.Get(ctx, client.ObjectKey{Namespace: task.Namespace, Name: task.Status.PodName}, pod)
 	if apierrors.IsNotFound(err) {
 		if task.Status.Phase == v1alpha1.PhasePending || task.Status.Phase == v1alpha1.PhaseResuming {
+			if task.Status.Migration != "" {
+				return r.update(ctx, task, func() { pausedWithoutPod(task) })
+			}
 			if task.Spec.Replication != nil && task.Status.GrantedEpoch != task.Status.Epoch {
 				return r.update(ctx, task, func() {
 					setPhase(task, task.Status.Phase, "WaitingForOwnership", "waiting for agentvisor-sync to record this cluster as the owner")
@@ -147,6 +186,10 @@ func (r *AgentTaskReconciler) follow(ctx context.Context, task *v1alpha1.AgentTa
 		case corev1.PodRunning:
 			advance(task, status, reason, move)
 		default:
+			if task.Status.Migration != "" {
+				pausedWithoutPod(task)
+				return
+			}
 			if move != "" {
 				startMove(task, reason)
 				startNextEpoch(task, move)
@@ -186,6 +229,9 @@ func record(task *v1alpha1.AgentTask, status *agent.Status) {
 }
 
 func moveReason(task *v1alpha1.AgentTask, pod *corev1.Pod) (string, string) {
+	if task.Status.Migration != "" {
+		return "Migration", "the task moves to another cluster"
+	}
 	if task.Annotations[MoveAnnotation] == strconv.FormatInt(task.Status.Epoch, 10) {
 		return "MoveRequested", "a move was requested"
 	}
@@ -265,7 +311,7 @@ func noteProgress(task *v1alpha1.AgentTask) {
 	}
 }
 
-func (r *AgentTaskReconciler) deleteOldPods(ctx context.Context, task *v1alpha1.AgentTask) error {
+func (r *AgentTaskReconciler) deleteOldPods(ctx context.Context, task *v1alpha1.AgentTask, before int64) error {
 	pods := &corev1.PodList{}
 	if err := r.List(ctx, pods, client.InNamespace(task.Namespace), client.MatchingLabels{TaskLabel: task.Name}); err != nil {
 		return err
@@ -274,7 +320,7 @@ func (r *AgentTaskReconciler) deleteOldPods(ctx context.Context, task *v1alpha1.
 		pod := &pods.Items[i]
 		epoch, err := strconv.ParseInt(pod.Labels[EpochLabel], 10, 64)
 		ended := pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
-		if err != nil || epoch >= task.Status.Epoch || ended || !pod.DeletionTimestamp.IsZero() || !metav1.IsControlledBy(pod, task) {
+		if err != nil || epoch >= before || ended || !pod.DeletionTimestamp.IsZero() || !metav1.IsControlledBy(pod, task) {
 			continue
 		}
 		if err := r.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}); client.IgnoreNotFound(err) != nil {

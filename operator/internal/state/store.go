@@ -136,6 +136,84 @@ func (s *Store) GiveUp(ctx context.Context, task, owner string, epoch int64) err
 	})
 }
 
+func (s *Store) Freeze(ctx context.Context, task string, epoch int64) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO task_owner AS old (task_id, epoch, owner_pod) VALUES ($1, $2, 'migration')
+		ON CONFLICT (task_id) DO UPDATE SET epoch = EXCLUDED.epoch, owner_pod = EXCLUDED.owner_pod, claimed_at = now()
+			WHERE old.epoch < EXCLUDED.epoch`, task, epoch)
+	return err
+}
+
+func (s *Store) HandOver(ctx context.Context, task, to string) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var last int64
+		var acked *int64
+		err := tx.QueryRow(ctx, `
+			SELECT last_seq, acked_seq FROM replicated_task LEFT JOIN outbox_ack USING (task_id)
+			WHERE task_id = $1 FOR UPDATE OF replicated_task`, task).Scan(&last, &acked)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if acked == nil || *acked != last {
+			return errors.New("the other cluster does not have every change")
+		}
+		if _, err := tx.Exec(ctx, "UPDATE task_owner SET owner_pod = $2 WHERE task_id = $1", task, "cluster "+to); err != nil {
+			return err
+		}
+		if err := stopSending(ctx, tx, task); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			INSERT INTO replica (task_id, source, applied_seq) VALUES ($1, $2, $3)
+			ON CONFLICT (task_id) DO UPDATE
+				SET source = EXCLUDED.source, applied_seq = EXCLUDED.applied_seq, updated_at = now()`, task, to, last)
+		return err
+	})
+}
+
+func (s *Store) Adopt(ctx context.Context, task string) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var applied int64
+		err := tx.QueryRow(ctx, "DELETE FROM replica WHERE task_id = $1 RETURNING applied_seq", task).Scan(&applied)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "UPDATE task_owner SET owner_pod = 'adopted' WHERE task_id = $1", task); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO replicated_task (task_id, last_seq) VALUES ($1, $2)", task, applied); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "INSERT INTO outbox_ack (task_id, acked_seq) VALUES ($1, $2)", task, applied)
+		return err
+	})
+}
+
+type Copy struct{ Task, Source string }
+
+func (s *Store) Copies(ctx context.Context) ([]Copy, error) {
+	rows, err := s.pool.Query(ctx, "SELECT task_id, source FROM replica")
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Copy])
+}
+
+func (s *Store) Definition(ctx context.Context, task string) (source, definition string, err error) {
+	err = s.pool.QueryRow(ctx, `
+		SELECT source, definition::text FROM replica JOIN task_definition USING (task_id) WHERE task_id = $1`, task).Scan(&source, &definition)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", nil
+	}
+	return source, definition, err
+}
+
 func (s *Store) Unregister(ctx context.Context, task string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return stopSending(ctx, tx, task) })
 }

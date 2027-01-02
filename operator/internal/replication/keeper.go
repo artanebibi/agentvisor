@@ -44,12 +44,43 @@ func (k *Keeper) Problem() error {
 	return k.problem
 }
 
-func (k *Keeper) Own(ctx context.Context, task string, epoch int64) (witness.Owner, error) {
+func (k *Keeper) current() (*witness.Witness, error) {
 	k.mu.Lock()
-	w := k.witness
-	k.mu.Unlock()
-	if w == nil {
-		return witness.Owner{}, errNoWitness
+	defer k.mu.Unlock()
+	if k.witness == nil {
+		return nil, errNoWitness
+	}
+	return k.witness, nil
+}
+
+func (k *Keeper) Owner(ctx context.Context, task string) (*witness.Owner, error) {
+	w, err := k.current()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	return w.Owner(ctx, task)
+}
+
+func (k *Keeper) GiveTo(ctx context.Context, task, cluster string, epoch int64) (*witness.Owner, error) {
+	w, err := k.current()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	found, err := w.Owner(ctx, task)
+	for err == nil && (found == nil || found.Cluster == k.Cluster) {
+		_, found, err = w.Change(ctx, task, found, &witness.Owner{Cluster: cluster, Epoch: epoch})
+	}
+	return found, err
+}
+
+func (k *Keeper) Own(ctx context.Context, task string, epoch int64) (witness.Owner, error) {
+	w, err := k.current()
+	if err != nil {
+		return witness.Owner{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
@@ -57,11 +88,9 @@ func (k *Keeper) Own(ctx context.Context, task string, epoch int64) (witness.Own
 }
 
 func (k *Keeper) Release(ctx context.Context, task string) error {
-	k.mu.Lock()
-	w := k.witness
-	k.mu.Unlock()
-	if w == nil {
-		return errNoWitness
+	w, err := k.current()
+	if err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()

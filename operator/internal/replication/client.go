@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,6 +37,22 @@ func (c *Client) Applied(ctx context.Context, task string) (*int64, error) {
 func (c *Client) Summary(ctx context.Context, task string) (*state.Summary, error) {
 	found := &state.Summary{}
 	_, err := c.call(ctx, http.MethodGet, path(task, "/summary"), nil, found)
+	return found, err
+}
+
+func (c *Client) Check(ctx context.Context, task string, definition Definition) (string, error) {
+	body, err := json.Marshal(definition)
+	if err != nil {
+		return "", err
+	}
+	var found verdict
+	_, err = c.call(ctx, http.MethodPost, path(task, "/check"), bytes.NewReader(body), &found)
+	return found.Problem, err
+}
+
+func (c *Client) Start(ctx context.Context, task string) (started, error) {
+	var found started
+	_, err := c.call(ctx, http.MethodPost, path(task, "/start"), nil, &found)
 	return found, err
 }
 
@@ -98,6 +115,9 @@ func (c *counter) Read(p []byte) (int, error) {
 }
 
 func (c *Client) call(ctx context.Context, method, path string, body io.Reader, answer any) (int64, error) {
+	if c == nil {
+		return 0, errors.New("there is no connection to the peer yet")
+	}
 	if !strings.HasSuffix(path, "/copy") {
 		limited, cancel := context.WithTimeout(ctx, requestTimeout)
 		defer cancel()

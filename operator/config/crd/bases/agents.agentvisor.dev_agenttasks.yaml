@@ -287,6 +287,8 @@ spec:
               lastCheckpointStep:
                 format: int64
                 type: integer
+              migration:
+                type: string
               moveReason:
                 type: string
               moveStartedAt:
@@ -310,6 +312,7 @@ spec:
                 - Succeeded
                 - Failed
                 - NeedsAttention
+                - MovedAway
                 type: string
               podName:
                 type: string

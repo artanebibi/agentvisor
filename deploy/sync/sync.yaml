@@ -11,10 +11,19 @@ metadata:
   namespace: agentvisor
 rules:
   - apiGroups: [agents.agentvisor.dev]
-    resources: [agenttasks, clusterpeers]
+    resources: [agenttasks, clusterpeers, agentmigrations]
     verbs: [get, list, watch]
   - apiGroups: [agents.agentvisor.dev]
-    resources: [agenttasks/status, clusterpeers/status]
+    resources: [agenttasks]
+    verbs: [create, update]
+  - apiGroups: [agents.agentvisor.dev]
+    resources: [agentmigrations]
+    verbs: [update]
+  - apiGroups: [""]
+    resources: [secrets, configmaps]
+    verbs: [get]
+  - apiGroups: [agents.agentvisor.dev]
+    resources: [agenttasks/status, clusterpeers/status, agentmigrations/status]
     verbs: [patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

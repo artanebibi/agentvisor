@@ -20,11 +20,11 @@ else
 endif
 .SHELLFLAGS := -eu -o pipefail -c
 
-.PHONY: lease replicate sync clusters deploy-all peer-certs witness external pki stop-all start-all clean-all two-clusters help tools cluster stop start clean images mocks pod-kill drain crash node-loss spot e2e summary gemini-key gemini test test-sdk test-pipeline test-mocks test-operator operator-tools operator deploy postgres cert-manager monitoring grafana
+.PHONY: migrate plugin lease replicate sync clusters deploy-all peer-certs witness external pki stop-all start-all clean-all two-clusters help tools cluster stop start clean images mocks pod-kill drain crash node-loss spot e2e summary gemini-key gemini test test-sdk test-pipeline test-mocks test-operator operator-tools operator deploy postgres cert-manager monitoring grafana
 
 help:
 	@echo "targets: tools cluster stop start clean images mocks pod-kill drain crash node-loss spot e2e summary gemini-key gemini test operator deploy postgres cert-manager monitoring grafana"
-	@echo "two clusters: clusters deploy-all two-clusters replicate lease sync witness external stop-all start-all clean-all, and stop-east start-east stop-west start-west"
+	@echo "two clusters: clusters deploy-all two-clusters replicate lease migrate plugin sync witness external stop-all start-all clean-all, and stop-east start-east stop-west start-west"
 
 tools:
 	@bash tools.sh .tools/bin
@@ -111,6 +111,14 @@ replicate:
 
 lease:
 	uv run --no-project --python 3.12 test/e2e/lease.py
+
+plugin: operator-tools
+	docker run --rm -v "$(CURDIR)/operator:/src" -v "$(CURDIR)/.tools/bin:/out" -v agentvisor-go:/go/pkg -v agentvisor-gocache:/root/.cache \
+	  -e CGO_ENABLED=0 -e GOOS=$(if $(filter Windows_NT,$(OS)),windows,$(shell uname | tr A-Z a-z)) \
+	  agentvisor/operator-tools:dev go build -o /out/kubectl-agentvisor$(if $(filter Windows_NT,$(OS)),.exe) ./cmd/kubectl-agentvisor
+
+migrate: plugin
+	uv run --no-project --python 3.12 test/e2e/migrate.py
 
 two-clusters:
 	uv run --no-project --python 3.12 test/e2e/two_clusters.py

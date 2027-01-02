@@ -13,11 +13,13 @@ import (
 )
 
 const (
-	TaskLabel          = "agents.agentvisor.dev/task"
-	EpochLabel         = "agents.agentvisor.dev/epoch"
-	ImageAnnotation    = "agents.agentvisor.dev/image"
-	containerName      = "agent"
-	shutdownMarginSecs = 10
+	TaskLabel            = "agents.agentvisor.dev/task"
+	EpochLabel           = "agents.agentvisor.dev/epoch"
+	ImageAnnotation      = "agents.agentvisor.dev/image"
+	AdoptTaskAnnotation  = "agents.agentvisor.dev/adopt-task"
+	AdoptEpochAnnotation = "agents.agentvisor.dev/adopt-epoch"
+	containerName        = "agent"
+	shutdownMarginSecs   = 10
 )
 
 func podName(task *v1alpha1.AgentTask, epoch int64) string {
@@ -28,7 +30,18 @@ func taskID(task *v1alpha1.AgentTask) string {
 	if task.Status.TaskID != "" {
 		return task.Status.TaskID
 	}
+	if adopted := task.Annotations[AdoptTaskAnnotation]; adopted != "" && task.Spec.Replication != nil {
+		return adopted
+	}
 	return fmt.Sprintf("%s-%s", task.Name, task.UID)
+}
+
+func adoptedEpoch(task *v1alpha1.AgentTask) int64 {
+	epoch, err := strconv.ParseInt(task.Annotations[AdoptEpochAnnotation], 10, 64)
+	if err != nil || task.Spec.Replication == nil || task.Annotations[AdoptTaskAnnotation] != taskID(task) {
+		return 0
+	}
+	return epoch
 }
 
 func newPod(task *v1alpha1.AgentTask) *corev1.Pod {

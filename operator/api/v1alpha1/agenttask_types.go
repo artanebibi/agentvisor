@@ -6,7 +6,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// +kubebuilder:validation:Enum=Pending;Running;Pausing;Paused;Lost;Resuming;Succeeded;Failed;NeedsAttention
+// +kubebuilder:validation:Enum=Pending;Running;Pausing;Paused;Lost;Resuming;Succeeded;Failed;NeedsAttention;MovedAway
 type AgentTaskPhase string
 
 const (
@@ -19,6 +19,7 @@ const (
 	PhaseSucceeded      AgentTaskPhase = "Succeeded"
 	PhaseFailed         AgentTaskPhase = "Failed"
 	PhaseNeedsAttention AgentTaskPhase = "NeedsAttention"
+	PhaseMovedAway      AgentTaskPhase = "MovedAway"
 )
 
 type SecretKeyRef struct {
@@ -108,6 +109,9 @@ type AgentTaskStatus struct {
 
 	// +optional
 	GrantedEpoch int64 `json:"grantedEpoch,omitempty"`
+
+	// +optional
+	Migration string `json:"migration,omitempty"`
 
 	// +optional
 	ReplicatedSeq int64 `json:"replicatedSeq,omitempty"`

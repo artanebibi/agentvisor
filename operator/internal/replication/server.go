@@ -1,6 +1,7 @@
 package replication
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +27,20 @@ type refusal struct {
 	Applied *int64 `json:"applied_seq,omitempty"`
 }
 
+type verdict struct {
+	Problem string `json:"problem"`
+}
+
+type started struct {
+	Working bool   `json:"working"`
+	Message string `json:"message"`
+}
+
+type Host interface {
+	Check(ctx context.Context, source, task string, definition Definition) (string, error)
+	Start(ctx context.Context, task string) (started, error)
+}
+
 type copyLine struct {
 	Epoch  int64         `json:"epoch,omitempty"`
 	Seq    int64         `json:"seq,omitempty"`
@@ -33,7 +48,7 @@ type copyLine struct {
 	End    bool          `json:"end,omitempty"`
 }
 
-func Handler(store *state.Store, caller func(*http.Request) (string, error)) http.Handler {
+func Handler(store *state.Store, host Host, caller func(*http.Request) (string, error)) http.Handler {
 	mux := http.NewServeMux()
 	handle := func(pattern string, serve func(r *http.Request, source, task string) (any, error)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -66,6 +81,17 @@ func Handler(store *state.Store, caller func(*http.Request) (string, error)) htt
 	})
 	handle("GET /v1/tasks/{task}/summary", func(r *http.Request, _, task string) (any, error) {
 		return store.Summary(r.Context(), task)
+	})
+	handle("POST /v1/tasks/{task}/check", func(r *http.Request, source, task string) (any, error) {
+		var definition Definition
+		if err := json.NewDecoder(io.LimitReader(r.Body, maxBatchBytes)).Decode(&definition); err != nil {
+			return nil, err
+		}
+		problem, err := host.Check(r.Context(), source, task, definition)
+		return verdict{problem}, err
+	})
+	handle("POST /v1/tasks/{task}/start", func(r *http.Request, _, task string) (any, error) {
+		return host.Start(r.Context(), task)
 	})
 	handle("POST /v1/tasks/{task}/changes", func(r *http.Request, source, task string) (any, error) {
 		var sent batch

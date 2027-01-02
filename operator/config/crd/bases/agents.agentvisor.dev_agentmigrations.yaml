@@ -1,0 +1,124 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: agentmigrations.agents.agentvisor.dev
+spec:
+  group: agents.agentvisor.dev
+  names:
+    kind: AgentMigration
+    listKind: AgentMigrationList
+    plural: agentmigrations
+    singular: agentmigration
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.taskRef
+      name: Task
+      type: string
+    - jsonPath: .spec.targetPeer
+      name: To
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.handoverSeconds
+      name: Handover
+      type: string
+    - jsonPath: .status.message
+      name: Message
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              targetPeer:
+                minLength: 1
+                type: string
+              taskRef:
+                minLength: 1
+                type: string
+              timeoutSeconds:
+                default: 300
+                format: int32
+                minimum: 10
+                type: integer
+            required:
+            - targetPeer
+            - taskRef
+            type: object
+            x-kubernetes-validations:
+            - message: a migration cannot be changed, delete it to cancel the move
+              rule: self == oldSelf
+          status:
+            properties:
+              epoch:
+                format: int64
+                type: integer
+              finalSyncRows:
+                format: int64
+                type: integer
+              finalSyncSeconds:
+                type: string
+              finishedAt:
+                format: date-time
+                type: string
+              handoverSeconds:
+                type: string
+              message:
+                type: string
+              pauseRequestedAt:
+                format: date-time
+                type: string
+              pauseSeconds:
+                type: string
+              pausedAt:
+                format: date-time
+                type: string
+              phase:
+                enum:
+                - Pending
+                - Precopy
+                - Pausing
+                - FinalSync
+                - Handover
+                - Done
+                - Failed
+                type: string
+              startedAt:
+                format: date-time
+                type: string
+              syncedAt:
+                format: date-time
+                type: string
+              taskId:
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

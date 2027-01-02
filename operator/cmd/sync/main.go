@@ -89,11 +89,16 @@ func main() {
 	fail((&replication.TaskReconciler{
 		Client: mgr.GetClient(), Peer: peer, Store: store, Keeper: keeper, DatabaseSecret: v1alpha1.SecretKeyRef{Name: *secret, Key: *key},
 	}).SetupWithManager(mgr), "cannot watch the tasks")
+	tasks := &replication.Tasks{Reader: mgr.GetAPIReader(), Writer: mgr.GetClient(), Store: store, Keeper: keeper, Namespace: *namespace}
+	fail((&replication.MigrationReconciler{
+		Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Store: store, Keeper: keeper, Shipper: shipper, Peer: peer,
+	}).SetupWithManager(mgr), "cannot watch the migrations")
+	fail(mgr.Add(manager.RunnableFunc(tasks.Run)), "cannot look for tasks to take over")
 	fail(mgr.Add(shipper), "cannot start sending")
 	fail(mgr.Add(keeper), "cannot start renewing the lease")
 	server := &http.Server{
 		Addr:              *listen,
-		Handler:           replication.Handler(store, replication.CallerIs(peer.Name)),
+		Handler:           replication.Handler(store, tasks, replication.CallerIs(peer.Name)),
 		TLSConfig:         replication.ServerTLS(*certs),
 		ReadHeaderTimeout: 5 * time.Second,
 	}

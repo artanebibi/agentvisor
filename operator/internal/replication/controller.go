@@ -142,7 +142,7 @@ func (r *TaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 	id := task.Status.TaskID
 	known := meta.FindStatusCondition(task.Status.Conditions, ConditionReplicating)
-	if id == "" || !task.DeletionTimestamp.IsZero() || (task.Spec.Replication == nil && known == nil) {
+	if id == "" || !task.DeletionTimestamp.IsZero() || task.Status.Phase == v1alpha1.PhaseMovedAway || (task.Spec.Replication == nil && known == nil) {
 		return ctrl.Result{}, nil
 	}
 
@@ -165,12 +165,17 @@ func (r *TaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		again.RequeueAfter = statusInterval
 	} else if !mine {
 		setReplicating(task, metav1.ConditionFalse, fmt.Sprintf("cluster %s owns the task", task.Status.OwnerCluster))
+		if !hasEnded(task) {
+			task.Status.Phase, task.Status.Migration = v1alpha1.PhaseMovedAway, ""
+		}
 	} else {
 		definition, err := json.Marshal(Definition{Namespace: task.Namespace, Name: task.Name, Spec: task.Spec})
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if err := r.Store.Register(ctx, id, string(definition)); state.IsLeaseExpired(err) {
+		if task.Status.Migration != "" {
+			again.RequeueAfter = statusInterval
+		} else if err := r.Store.Register(ctx, id, string(definition)); state.IsLeaseExpired(err) {
 			return ctrl.Result{RequeueAfter: statusInterval}, r.save(ctx, before, task)
 		} else if err != nil {
 			return ctrl.Result{}, err
@@ -224,6 +229,9 @@ func (r *TaskReconciler) own(ctx context.Context, task *v1alpha1.AgentTask) (boo
 		setOwned(task, metav1.ConditionFalse, "NewerEpoch", fmt.Sprintf("the witness already knows epoch %d", owner.Epoch))
 		return true, nil
 	}
+	if err := r.Store.Adopt(ctx, id); err != nil {
+		return false, err
+	}
 	task.Status.GrantedEpoch = epoch
 	setOwned(task, metav1.ConditionTrue, "Recorded", "the witness names this cluster as the owner")
 	return true, nil
@@ -239,6 +247,14 @@ func (r *TaskReconciler) problem(task *v1alpha1.AgentTask) string {
 		return fmt.Sprintf("replicated tasks must use the database in secret %s", r.DatabaseSecret.Name)
 	}
 	return ""
+}
+
+func hasEnded(task *v1alpha1.AgentTask) bool {
+	switch task.Status.Phase {
+	case v1alpha1.PhaseSucceeded, v1alpha1.PhaseFailed, v1alpha1.PhaseNeedsAttention:
+		return true
+	}
+	return false
 }
 
 func setOwned(task *v1alpha1.AgentTask, status metav1.ConditionStatus, reason, message string) {

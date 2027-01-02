@@ -94,18 +94,17 @@ spec:
   targetPeer: west
 status:
   phase: Done                      # see 3.5
-  pauseSeconds: 1.8
-  finalSyncSeconds: 0.4
-  handoverSeconds: 3.1             # pause request -> first step in west
-  rowsTransferred: 412
-  bytesTransferred: 1843200
+  pauseSeconds: "0.7"
+  finalSyncSeconds: "0.1"
+  handoverSeconds: "3.6"           # pause request -> the agent in west has loaded its progress
+  finalSyncRows: 12                # changes still missing in west when the agent had paused
 ```
 
 **Task ID.** Phase 1 builds the task ID from the AgentTask's name and its Kubernetes UID, and the UID is different in every cluster. The saved state and the idempotency keys both depend on the task ID, so west must use the one from east. The first cluster writes it to `status.taskId`, and it travels with the task definition.
 
 **Task definition.** The image, input and other settings of a replicated task are copied to the peer as soon as replication starts, and again when they change. After a sudden loss of east, west could not start the task without them.
 
-Secrets the agent needs (for example the Gemini key) are never copied. A migration first checks that a Secret with the same name exists in the target cluster and stops with a clear reason if it does not. The agent image must also be loaded into both clusters.
+Secrets the agent needs (for example the Gemini key) are never copied. A migration first checks that a Secret with the same name exists in the target cluster and stops with a clear reason if it does not. For this check `agentvisor-sync` may read Secrets and ConfigMaps in its own namespace. The agent image must also be loaded into both clusters. This is not checked; if it is missing, the task waits in west and can be moved back.
 
 ### 3.3 Outbox and state copy
 
@@ -148,19 +147,19 @@ Pending -> Precopy -> Pausing -> FinalSync -> Handover -> Done
 any     -> Failed       (with a reason; the task keeps running in east if the move fails before Handover)
 ```
 
-1. **Pending.** Checks: peer reachable, witness reachable, Secrets and image present in west, task is replicated.
+1. **Pending.** Checks: peer reachable, witness reachable, Secrets present in west, name free in west, task is replicated.
 2. **Precopy.** Waits until replication lag is below a threshold, so the final delta is small.
-3. **Pausing.** Same `/pause` call as Phase 1. The agent stops at a clean step.
-4. **FinalSync.** The source sends the remaining outbox rows; west acknowledges `applied_seq` equal to the source's last `seq`. `sync diff` must show no difference.
+3. **Pausing.** `agentvisor-sync` writes the migration's name into `status.migration` of the AgentTask. The operator pauses the agent as in Phase 1 and then starts no new pod.
+4. **FinalSync.** The source raises its local epoch to N+1, so even an agent that did not really stop can no longer write. Then it sends the remaining outbox rows; west acknowledges `applied_seq` equal to the source's last `seq`. `sync diff` must show no difference.
 5. **Handover:**
-   1. Compare-and-swap in the witness from `(east, N)` to `(west, N+1)`.
-   2. The source marks its local `task_owner` as moved away (epoch N+1, owner west), so any stale east pod is fenced locally as well.
-   3. The source sends "start task" to west, and west's operator creates the AgentTask from the copied definition, with the same task ID and epoch N+1. If this message is lost, west finds the task through its owner key in the witness.
+   1. Compare-and-swap in the witness from `(east, N)` to `(west, N+2)`. N+1 was used up by the lock in step 4.
+   2. The source marks its local `task_owner` as moved away (owner west), so any stale east pod is fenced locally as well.
+   3. The source sends "start task" to west, and west's operator creates the AgentTask from the copied definition, with the same task ID and epoch N+2. If this message is lost, west finds the task by checking the witness every 5 seconds for copies that now belong to it. A copy is used up by this, so a task that was deleted later is not started again.
    4. The new pod claims ownership (Phase 1 claim) and resumes.
    5. The source keeps the old AgentTask as a read-only tombstone with phase `MovedAway`.
 6. **Done.** Timings and transfer sizes are written to the status.
 
-If anything fails before step 5.1, the move is cancelled and the task resumes in east. After 5.1, west owns the task and the move can only go forward. If the witness does not answer in 5.1, the result is unknown: read the owner key again before deciding, and keep the agent paused until then.
+If anything fails before step 5.1, the move is cancelled and the task resumes in east. Deleting the AgentMigration or reaching its `timeoutSeconds` also cancels it. After 5.1, west owns the task and the move can only go forward. If the witness does not answer in 5.1, the result is unknown: read the owner key again before deciding, and keep the agent paused until then.
 
 ### 3.6 Sudden cluster loss and the tool-intent setting
 

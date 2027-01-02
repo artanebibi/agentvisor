@@ -48,12 +48,13 @@ var (
 	})
 
 	moveReasons = []string{
-		"MoveRequested", "ImageChanged", "AgentStopped", "PodGone", "PodStopped",
+		"MoveRequested", "ImageChanged", "Migration", "AgentStopped", "PodGone", "PodStopped",
 		"NodeNotReady", "PauseTimedOut", "OwnershipRefused", "AgentKilled", "AgentError",
 	}
 	phases = []v1alpha1.AgentTaskPhase{
 		v1alpha1.PhasePending, v1alpha1.PhaseRunning, v1alpha1.PhasePausing, v1alpha1.PhasePaused, v1alpha1.PhaseLost,
 		v1alpha1.PhaseResuming, v1alpha1.PhaseSucceeded, v1alpha1.PhaseFailed, v1alpha1.PhaseNeedsAttention,
+		v1alpha1.PhaseMovedAway,
 	}
 	tasksDescription = prometheus.NewDesc("agentvisor_tasks", "Tasks in each phase.", []string{"phase"}, nil)
 )

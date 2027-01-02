@@ -53,6 +53,12 @@ func (s *Shipper) SetClient(client *Client) {
 	s.client = client
 }
 
+func (s *Shipper) Client() *Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.client
+}
+
 func (s *Shipper) Progress() (lag int64, lastAck time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -117,10 +123,7 @@ func (s *Shipper) done(task string, err error) {
 }
 
 func (s *Shipper) Ship(ctx context.Context, task state.Task) error {
-	s.mu.Lock()
-	client := s.client
-	s.mu.Unlock()
-
+	client := s.Client()
 	if task.Acked == nil {
 		applied, err := client.Applied(ctx, task.ID)
 		if err != nil {

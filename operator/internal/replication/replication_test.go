@@ -138,7 +138,7 @@ type pair struct {
 func connect(t *testing.T) pair {
 	t.Helper()
 	east, west := open(t, "east"), open(t, "west")
-	server := httptest.NewServer(Handler(west.store, func(*http.Request) (string, error) { return "east", nil }))
+	server := httptest.NewServer(Handler(west.store, nil, func(*http.Request) (string, error) { return "east", nil }))
 	t.Cleanup(server.Close)
 	return pair{east, west, &Shipper{Store: east.store, client: &Client{Endpoint: server.URL, HTTP: server.Client()}}}
 }
@@ -387,7 +387,7 @@ func TestOnlyThePeerCanConnect(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	server := httptest.NewUnstartedServer(Handler(nil, CallerIs(func() string { return "east" })))
+	server := httptest.NewUnstartedServer(Handler(nil, nil, CallerIs(func() string { return "east" })))
 	server.TLS = ServerTLS(dir + "/west")
 	server.StartTLS()
 	defer server.Close()
