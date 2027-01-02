@@ -2,7 +2,7 @@ apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:
   name: agentvisor-ca
-  namespace: agentvisor-system
+  namespace: agentvisor
 spec:
   ca:
     secretName: agentvisor-ca
@@ -11,7 +11,7 @@ apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
   name: agentvisor-peer-tls
-  namespace: agentvisor-system
+  namespace: agentvisor
 spec:
   secretName: agentvisor-peer-tls
   commonName: CLUSTER
@@ -24,7 +24,7 @@ apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
   name: agentvisor-witness-tls
-  namespace: agentvisor-system
+  namespace: agentvisor
 spec:
   secretName: agentvisor-witness-tls
   commonName: CLUSTER

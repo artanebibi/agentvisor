@@ -8,11 +8,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).parents[2]
 CLUSTERS = ("east", "west")
-SYSTEM = "agentvisor-system"
+SYSTEM = "agentvisor"
 IMAGE = "agentvisor/pipeline-agent:dev"
 DEST = "http://127.0.0.1:18081"
 BATCHES = 150
-REFUSED = ("SSLError", "ConnectionResetError")
+REFUSED = ("SSLError", "ConnectionResetError", "BrokenPipeError")
 
 SERVER = """
 import json, socket, ssl
@@ -43,7 +43,7 @@ def context(folder, with_cert):
 
 def greet(with_cert):
     try:
-        with socket.create_connection((peer + "-worker", 30743), timeout=5) as raw:
+        with socket.create_connection((peer + "-worker", 30744), timeout=5) as raw:
             with context("/peer", with_cert).wrap_socket(raw, server_hostname=peer + "-worker") as conn:
                 return conn.recv(100).decode()
     except OSError as error:
@@ -129,7 +129,7 @@ def start_probe(cluster):
         "metadata": {"name": "link-probe", "namespace": SYSTEM},
         "spec": {
             "type": "NodePort", "selector": {"app": "link-probe"},
-            "ports": [{"port": 7443, "nodePort": 30743}],
+            "ports": [{"port": 7443, "nodePort": 30744}],
         },
     }
     stop_probe(cluster)

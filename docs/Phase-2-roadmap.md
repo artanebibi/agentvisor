@@ -40,15 +40,15 @@ Out of scope for Phase 2: switching model providers (Phase 3), switching framewo
 
 1. **Outbox** in the database. Triggers append a row to an outbox table for every checkpoint, tool-journal and LLM-journal write, in the same transaction.
 2. **agentvisor-sync**, a new Deployment in each cluster. It reads the outbox, streams it to the peer cluster's sync service, and applies incoming rows to its own database.
-3. **Peer API** between the two sync services (gRPC over mTLS). It carries state, task definitions, "start task" requests and acknowledgements. The operators never call the other cluster's Kubernetes API.
+3. **Peer API** between the two sync services (HTTPS with JSON over mTLS; the outbox rows are already JSON, so gRPC would add a code generator and no benefit). It carries state, task definitions, "start task" requests and acknowledgements. The operators never call the other cluster's Kubernetes API.
 4. **Witness** (etcd). It holds the owner of each replicated task and one lease per cluster.
 5. **Cluster lease fencing.** A cluster that can no longer renew its lease stops its own replicated tasks before the other cluster is allowed to take over.
 6. **New resources:**
-   - `ClusterPeer`, which describes the other cluster;
+   - `ClusterPeer`, which describes the other cluster (the certificates and the database address are mounted into `agentvisor-sync`, not named here);
    - `AgentMigration`, one planned move of one task.
 
    `AgentTask` gets a `replication` block.
-7. **Database access for the operator.** In Phase 1 the operator needs no database credentials. In Phase 2 it writes the cluster lease (see 3.4), so `ClusterPeer` names the secret with the database address. All replicated tasks of a cluster use that database.
+7. **Database access for the operator.** In Phase 1 the operator needs no database credentials. In Phase 2 it writes the cluster lease (see 3.4), so it gets the secret with the database address. All replicated tasks of a cluster use that one database, and `agentvisor-sync` refuses a task that names another.
 
 ### 3.2 Resources
 
@@ -59,10 +59,6 @@ metadata:
   name: west                       # created in east; the mirror object exists in west
 spec:
   syncEndpoint: https://<west-sync-address>:7443
-  tlsSecretRef: agentvisor-peer-tls  # client cert, key and shared CA
-  databaseSecretRef:               # this cluster's own database
-    name: postgres-app
-    key: uri
   witness:
     endpoint: https://<witness-address>:2379
     tlsSecretRef: agentvisor-witness-tls
@@ -111,7 +107,7 @@ Secrets the agent needs (for example the Gemini key) are never copied. A migrati
 
 ### 3.3 Outbox and state copy
 
-- Table `outbox(task_id, seq BIGINT, epoch, kind, payload JSONB/BYTEA, created_at)` with the key `(task_id, seq)`. `kind` is one of: task_definition, checkpoint, checkpoint_write, blob, tool_journal, llm_journal, workspace_file.
+- Table `outbox(task_id, seq BIGINT, epoch, kind, deleted, payload JSON, created_at)` with the key `(task_id, seq)`. `kind` is one of: task_definition, checkpoint, checkpoint_write, blob, tool_journal, llm_journal, workspace_file.
 - Triggers on the state tables write the outbox row, next to the Phase 1 fencing triggers. The outbox can then never miss a change or contain one that did not happen, and LangGraph's own code stays unchanged.
 - **`seq` is counted per task, under a lock on the task's row that is held until the commit.** A `BIGSERIAL` is not enough: its numbers can commit out of order, so the sync service could send row 12, never see row 11, and lose it.
 - **Source side:** `agentvisor-sync` reads new outbox rows per replicated task in `seq` order and sends them in batches.
@@ -121,7 +117,8 @@ Secrets the agent needs (for example the Gemini key) are never copied. A migrati
 - **Clean-up.** Outbox rows are deleted once the peer has acknowledged them.
 - **Replication lag** = the source's highest `seq` minus the target's `applied_seq`, per task. It is exposed as a metric and in `ClusterPeer.status`.
 - **Workspace files** (if the agent writes any): they are snapshotted at step boundaries and sent as `workspace_file` rows. The demo pipeline agent writes one small intermediate file per batch, so this path gets tested.
-- **Verification tool:** `agentvisor state diff <task>` compares a checksum of the task's rows in both databases. Used in tests after every move.
+- **Tables in the other cluster:** the Python SDK defines all tables. `agentvisor-sync` runs it as an init container, so a cluster that never ran an agent can still receive a copy.
+- **Verification tool:** `sync diff <task>`, run inside the `agentvisor-sync` pod, compares a checksum of the task's rows in both databases. Used in tests after every move.
 
 ### 3.4 Ownership across clusters (witness)
 
@@ -149,7 +146,7 @@ any     -> Failed       (with a reason; the task keeps running in east if the mo
 1. **Pending.** Checks: peer reachable, witness reachable, Secrets and image present in west, task is replicated.
 2. **Precopy.** Waits until replication lag is below a threshold, so the final delta is small.
 3. **Pausing.** Same `/pause` call as Phase 1. The agent stops at a clean step.
-4. **FinalSync.** The source sends the remaining outbox rows; west acknowledges `applied_seq` equal to the source's last `seq`. `agentvisor state diff` must show no difference.
+4. **FinalSync.** The source sends the remaining outbox rows; west acknowledges `applied_seq` equal to the source's last `seq`. `sync diff` must show no difference.
 5. **Handover:**
    1. Compare-and-swap in the witness from `(east, N)` to `(west, N+1)`.
    2. The source marks its local `task_owner` as moved away (epoch N+1, owner west), so any stale east pod is fenced locally as well.
@@ -199,7 +196,9 @@ agentvisor/
     api/v1alpha1/               # + ClusterPeer, AgentMigration, AgentTask.replication
     internal/controller/        # + migration and failover controllers
     internal/witness/           # etcd client, CAS, cluster lease
-  sync/                         # new: agentvisor-sync (Go), peer gRPC API, outbox shipper and applier
+    internal/state/             # reads and writes the outbox and the copies
+    internal/replication/       # peer API, outbox shipper, ClusterPeer controller
+    cmd/sync/                   # agentvisor-sync, in the same image as the operator
   sdk/python/agentvisor_sdk/    # + outbox writes, lease check, sync tool intent
   sdk/python/agentvisor_adk/    # new in M9: helper library for Google ADK
   agents/pipeline/              # unchanged logic; writes one workspace file per batch
@@ -210,7 +209,7 @@ agentvisor/
     witness/                    # etcd container, TLS
     external/                   # source-api and dest-api outside the clusters
     pki/                        # project CA and issuers
-  cmd/kubectl-agentvisor/       # small kubectl plugin: migrate, evacuate, state diff
+  cmd/kubectl-agentvisor/       # small kubectl plugin: migrate, evacuate
   test/e2e/                     # + Phase 2 scenarios
 ```
 
@@ -232,9 +231,9 @@ agentvisor/
 
 ### M2. agentvisor-sync: continuous copy
 - Build the sync service, the ClusterPeer resource, the outbox shipper and the idempotent applier, plus `applied_seq` tracking.
-- Lag metrics; `agentvisor state diff`.
+- Lag metrics; `sync diff`.
 
-**Done when:** while a task runs in east, west holds a copy that is never more than the reported lag behind. After the task finishes, `state diff` shows no difference. Applying the same batch twice changes nothing. A target with leftover rows ends up identical after a full copy.
+**Done when:** while a task runs in east, west holds a copy that is never more than the reported lag behind. After the task finishes, `sync diff` shows no difference. Applying the same batch twice changes nothing. A target with leftover rows ends up identical after a full copy.
 
 ### M3. Witness ownership and cluster lease fencing
 - Global epoch and owner keys, compare-and-swap.
@@ -250,7 +249,7 @@ agentvisor/
 - `kubectl agentvisor migrate <task> --to west`.
 
 **Done when:**
-- a task moved mid-run finishes in west with zero duplicate writes, no lost finished step, and `state diff` clean at the handover;
+- a task moved mid-run finishes in west with zero duplicate writes, no lost finished step, and `sync diff` clean at the handover;
 - ten moves back and forth within one task also pass;
 - a move cancelled before the handover leaves the task running in east.
 
@@ -323,7 +322,7 @@ This milestone stands apart from the others and can be done after M10.
 ## 8. Risks to check early
 
 1. Wrapping writes so the outbox row lands in the same transaction as LangGraph's own checkpoint tables. Triggers should make this automatic, as they do for Phase 1 fencing; check it at the start of M1.
-2. Applying LangGraph checkpoint rows in another database must give exactly the same state (blob formats, ordering of checkpoint IDs). `state diff` and a resume test in M2 prove it.
+2. Applying LangGraph checkpoint rows in another database must give exactly the same state (blob formats, ordering of checkpoint IDs). `sync diff` and a resume test in M2 prove it.
 3. etcd lease timing on a busy laptop: if renewals are late under load, leases expire by mistake. Measure renewal delays in M3 before choosing the TTL.
 4. Two clusters may not fit in 16 GB. Measured in M0; the first thing to share is monitoring.
 5. ADK's session storage and resume API may differ from what this plan assumes. Read its current documentation at the start of M9 and adjust only that milestone.

@@ -12,7 +12,7 @@ var (
 	GroupVersion = schema.GroupVersion{Group: "agents.agentvisor.dev", Version: "v1alpha1"}
 
 	SchemeBuilder = runtime.NewSchemeBuilder(func(scheme *runtime.Scheme) error {
-		scheme.AddKnownTypes(GroupVersion, &AgentTask{}, &AgentTaskList{})
+		scheme.AddKnownTypes(GroupVersion, &AgentTask{}, &AgentTaskList{}, &ClusterPeer{}, &ClusterPeerList{})
 		metav1.AddToGroupVersion(scheme, GroupVersion)
 		return nil
 	})

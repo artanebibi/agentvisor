@@ -150,7 +150,32 @@ CREATE TRIGGER agentvisor_outbox AFTER INSERT OR UPDATE OR DELETE ON workspace_f
     FOR EACH ROW EXECUTE FUNCTION agentvisor_outbox('workspace_file', 'task_id');
 """
 
-MIGRATIONS = [VERSION_1, VERSION_2]
+VERSION_3 = """
+CREATE TABLE task_definition (
+    task_id    TEXT PRIMARY KEY,
+    definition JSON NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TRIGGER agentvisor_fence BEFORE INSERT OR UPDATE OR DELETE ON task_definition
+    FOR EACH ROW EXECUTE FUNCTION agentvisor_fence_task();
+CREATE TRIGGER agentvisor_outbox AFTER INSERT OR UPDATE OR DELETE ON task_definition
+    FOR EACH ROW EXECUTE FUNCTION agentvisor_outbox('task_definition', 'task_id');
+
+CREATE TABLE outbox_ack (
+    task_id   TEXT PRIMARY KEY,
+    acked_seq BIGINT NOT NULL
+);
+
+CREATE TABLE replica (
+    task_id     TEXT PRIMARY KEY,
+    source      TEXT NOT NULL,
+    applied_seq BIGINT NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+"""
+
+MIGRATIONS = [VERSION_1, VERSION_2, VERSION_3]
 
 
 def create_tables(conn: Connection) -> None:

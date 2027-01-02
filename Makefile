@@ -20,11 +20,11 @@ else
 endif
 .SHELLFLAGS := -eu -o pipefail -c
 
-.PHONY: clusters deploy-all peer-certs witness external pki stop-all start-all clean-all two-clusters help tools cluster stop start clean images mocks pod-kill drain crash node-loss spot e2e summary gemini-key gemini test test-sdk test-pipeline test-mocks test-operator operator-tools operator deploy postgres cert-manager monitoring grafana
+.PHONY: replicate sync clusters deploy-all peer-certs witness external pki stop-all start-all clean-all two-clusters help tools cluster stop start clean images mocks pod-kill drain crash node-loss spot e2e summary gemini-key gemini test test-sdk test-pipeline test-mocks test-operator operator-tools operator deploy postgres cert-manager monitoring grafana
 
 help:
 	@echo "targets: tools cluster stop start clean images mocks pod-kill drain crash node-loss spot e2e summary gemini-key gemini test operator deploy postgres cert-manager monitoring grafana"
-	@echo "two clusters: clusters deploy-all two-clusters witness external stop-all start-all clean-all, and stop-east start-east stop-west start-west"
+	@echo "two clusters: clusters deploy-all two-clusters replicate sync witness external stop-all start-all clean-all, and stop-east start-east stop-west start-west"
 
 tools:
 	@bash tools.sh .tools/bin
@@ -71,15 +71,22 @@ external:
 deploy-all: deploy-east deploy-west
 
 deploy-%:
-	$(MAKE) images CLUSTER=$* IMAGES="agents/pipeline=pipeline-agent operator=operator"
+	$(MAKE) images CLUSTER=$* IMAGES="agents/pipeline=pipeline-agent sdk/python=migrate operator=operator"
 	$(MAKE) deploy CLUSTER=$*
 	$(MAKE) operator CLUSTER=$*
 	$(MAKE) peer-certs CLUSTER=$*
+	$(MAKE) sync CLUSTER=$*
 
 peer-certs:
-	kubectl create secret tls agentvisor-ca -n agentvisor-system --cert=.pki/ca/tls.crt --key=.pki/ca/tls.key --dry-run=client -o yaml | kubectl apply -f -
+	kubectl create secret tls agentvisor-ca -n agentvisor --cert=.pki/ca/tls.crt --key=.pki/ca/tls.key --dry-run=client -o yaml | kubectl apply -f -
 	sed 's/CLUSTER/$(CLUSTER)/g' deploy/pki/certificates.yaml | kubectl apply -f -
-	kubectl wait --for=condition=Ready certificate/agentvisor-peer-tls certificate/agentvisor-witness-tls -n agentvisor-system --timeout=60s
+	kubectl wait --for=condition=Ready certificate/agentvisor-peer-tls certificate/agentvisor-witness-tls -n agentvisor --timeout=60s
+
+sync:
+	kubectl apply -f deploy/sync/sync.yaml
+	sed 's/PEER/$(if $(filter east,$(CLUSTER)),west,east)/g' deploy/sync/peer.yaml | kubectl apply -f -
+	kubectl rollout restart deployment/agentvisor-sync -n agentvisor
+	kubectl rollout status deployment/agentvisor-sync -n agentvisor --timeout=120s
 
 stop-%:
 	$(MAKE) stop CLUSTER=$*
@@ -98,6 +105,9 @@ clean-all:
 	$(MAKE) clean CLUSTER=west
 	docker rm -f agentvisor-witness agentvisor-source-api agentvisor-dest-api
 	docker volume rm agentvisor-witness
+
+replicate:
+	uv run --no-project --python 3.12 test/e2e/replicate.py
 
 two-clusters:
 	uv run --no-project --python 3.12 test/e2e/two_clusters.py
@@ -197,7 +207,7 @@ operator-tools:
 	docker build -q -t agentvisor/operator-tools:dev operator/tools
 
 test-operator: operator-tools
-	$(OPERATOR_TOOLS) make test
+	bash operator/tools/test.sh
 
 operator:
 	kubectl apply -k operator/config/default

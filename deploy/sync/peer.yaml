@@ -1,0 +1,7 @@
+apiVersion: agents.agentvisor.dev/v1alpha1
+kind: ClusterPeer
+metadata:
+  name: PEER
+  namespace: agentvisor
+spec:
+  syncEndpoint: https://PEER-worker:30743

@@ -27,3 +27,18 @@ spec:
   podMetricsEndpoints:
     - port: http
       interval: 5s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: agentvisor-sync
+  namespace: monitoring
+spec:
+  namespaceSelector:
+    matchNames: [agentvisor]
+  selector:
+    matchLabels:
+      app: agentvisor-sync
+  podMetricsEndpoints:
+    - port: metrics
+      interval: 5s

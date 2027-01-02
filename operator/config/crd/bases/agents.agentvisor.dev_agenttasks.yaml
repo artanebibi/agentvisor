@@ -137,6 +137,14 @@ spec:
                 maximum: 86400
                 minimum: 1
                 type: integer
+              replication:
+                properties:
+                  peer:
+                    minLength: 1
+                    type: string
+                required:
+                - peer
+                type: object
               resources:
                 description: ResourceRequirements describes the compute resource requirements.
                 properties:
@@ -300,6 +308,9 @@ spec:
                 type: string
               podName:
                 type: string
+              replicatedSeq:
+                format: int64
+                type: integer
               restartAt:
                 format: date-time
                 type: string

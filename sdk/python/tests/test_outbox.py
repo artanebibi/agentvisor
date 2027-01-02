@@ -62,6 +62,10 @@ def busy_agent(killed=()):
     def send(text):
         return {"text": text, "float": 1e5, "order": {"z": 1, "a": 2}}
 
+    @agentvisor_tool()
+    def notify(text):
+        return None
+
     llm = JournaledChatModel(inner=RunnableLambda(lambda _, **options: AIMessage("réponse \u2603")))
 
     def think(state):
@@ -72,6 +76,7 @@ def busy_agent(killed=()):
 
     def act(state):
         send(state["value"])
+        assert notify(state["value"]) is None
         (workspace() / "draft.txt").unlink()
         if kills:
             raise kills.pop()
@@ -189,6 +194,6 @@ def test_database_from_phase_1_is_upgraded(new_database):
     new_database.execute("INSERT INTO task_owner (task_id, epoch, owner_pod) VALUES ('old', 3, 'pod')")
     for _ in range(2):
         create_tables(new_database)
-    assert [r["version"] for r in new_database.execute("SELECT version FROM agentvisor_schema ORDER BY 1")] == [1, 2]
+    assert [r["version"] for r in new_database.execute("SELECT version FROM agentvisor_schema ORDER BY 1")] == [1, 2, 3]
     assert new_database.execute("SELECT epoch FROM task_owner").fetchone()["epoch"] == 3
     assert new_database.execute("SELECT count(*) AS n FROM workspace_file").fetchone()["n"] == 0

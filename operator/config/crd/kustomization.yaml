@@ -1,2 +1,3 @@
 resources:
 - bases/agents.agentvisor.dev_agenttasks.yaml
+- bases/agents.agentvisor.dev_clusterpeers.yaml

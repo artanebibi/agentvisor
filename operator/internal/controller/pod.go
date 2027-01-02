@@ -37,7 +37,7 @@ func newPod(task *v1alpha1.AgentTask) *corev1.Pod {
 	if task.Spec.Input != nil && len(task.Spec.Input.Raw) > 0 {
 		input = string(task.Spec.Input.Raw)
 	}
-	return &corev1.Pod{
+	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        podName(task, task.Status.Epoch),
 			Namespace:   task.Namespace,
@@ -75,6 +75,11 @@ func newPod(task *v1alpha1.AgentTask) *corev1.Pod {
 			}},
 		},
 	}
+	if task.Spec.Replication != nil {
+		agent := &pod.Spec.Containers[0]
+		agent.Env = append(agent.Env, corev1.EnvVar{Name: "AGENTVISOR_REPLICATED", Value: "true"})
+	}
+	return pod
 }
 
 func avoidNode(node string) *corev1.Affinity {

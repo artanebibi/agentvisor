@@ -74,7 +74,7 @@ def agentvisor_tool(idempotent: bool = False, uses_idempotency_key: bool = False
             except Exception as error:
                 session.write(FINISH_TOOL, ("failed", None, repr(error), *key))
                 raise
-            session.write(FINISH_TOOL, ("completed", result, None, *key))
+            session.write(FINISH_TOOL, ("completed", None if result == "null" else result, None, *key))
             return json.loads(result)
 
         visible = [p for name, p in signature.parameters.items() if name != "idempotency_key"]

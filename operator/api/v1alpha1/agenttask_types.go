@@ -31,6 +31,11 @@ type SecretKeyRef struct {
 	Key string `json:"key,omitempty"`
 }
 
+type Replication struct {
+	// +kubebuilder:validation:MinLength=1
+	Peer string `json:"peer"`
+}
+
 type AgentTaskSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	Image string `json:"image"`
@@ -57,6 +62,9 @@ type AgentTaskSpec struct {
 
 	// +optional
 	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
+
+	// +optional
+	Replication *Replication `json:"replication,omitempty"`
 
 	// +optional
 	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
@@ -94,6 +102,9 @@ type AgentTaskStatus struct {
 
 	// +optional
 	Moves int32 `json:"moves,omitempty"`
+
+	// +optional
+	ReplicatedSeq int64 `json:"replicatedSeq,omitempty"`
 
 	// +optional
 	MoveStartedAt *metav1.MicroTime `json:"moveStartedAt,omitempty"`
