@@ -50,7 +50,8 @@ def task_id(request):
 
 @pytest.fixture
 def run(monkeypatch, database_url, task_id):
-    def _run(build, epoch=1, port=0):
+    def _run(build, epoch=1, port=0, replicated=False):
+        monkeypatch.setenv("AGENTVISOR_REPLICATED", str(replicated).lower())
         monkeypatch.setenv("DATABASE_URL", database_url)
         monkeypatch.setenv("AGENTVISOR_TASK_ID", task_id)
         monkeypatch.setenv("AGENTVISOR_EPOCH", str(epoch))

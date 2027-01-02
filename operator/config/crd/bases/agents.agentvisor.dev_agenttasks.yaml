@@ -311,6 +311,8 @@ spec:
                 type: integer
               stepInterrupted:
                 type: boolean
+              taskId:
+                type: string
             type: object
         required:
         - spec

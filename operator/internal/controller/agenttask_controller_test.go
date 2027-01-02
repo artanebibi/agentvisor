@@ -105,6 +105,25 @@ func terminated(code int32, message string) corev1.ContainerState {
 	return corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code, Message: message}}
 }
 
+func TestTaskKeepsTheIDItWasGiven(t *testing.T) {
+	s := start(t, "given-id", nil)
+	s.reconcile()
+	task := s.task()
+	if want := "given-id-" + string(task.UID); task.Status.TaskID != want {
+		t.Fatalf("got task ID %q, want %q", task.Status.TaskID, want)
+	}
+	task.Status.TaskID = "from-another-cluster"
+	if err := k8s.Status().Update(t.Context(), task); err != nil {
+		t.Fatal(err)
+	}
+	s.reconcile()
+	for _, variable := range s.pod().Spec.Containers[0].Env {
+		if variable.Name == "AGENTVISOR_TASK_ID" && variable.Value != "from-another-cluster" {
+			t.Fatalf("the pod got task ID %q", variable.Value)
+		}
+	}
+}
+
 func TestPodIsCreatedOnceWithItsSettings(t *testing.T) {
 	s := start(t, "create", func(task *v1alpha1.AgentTask) {
 		task.Spec.Input = &runtime.RawExtension{Raw: []byte(`{"note":"$(HOME)"}`)}

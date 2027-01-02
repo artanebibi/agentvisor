@@ -56,7 +56,7 @@ def run(services, mode, monkeypatch, database_url, request):
     client = httpx.Client
     monkeypatch.setattr(main.httpx, "Client", lambda **_: client(transport=httpx.MockTransport(services)))
 
-    def _run(epoch=1, task=""):
+    def _run(epoch=1, task="", **extra):
         settings = {
             "AGENT_MODE": mode,
             "AGENTVISOR_TASK_ID": request.node.name + task,
@@ -69,6 +69,7 @@ def run(services, mode, monkeypatch, database_url, request):
                     "dest": "http://dest/write",
                     "batches": BATCHES,
                     "batch_size": 1,
+                    **extra,
                 }
             ),
         }
@@ -100,6 +101,18 @@ def test_killed_write_is_repeated_and_only_agentvisor_sends_the_same_key(run, se
         assert len(set(services.keys)) == BATCHES
     else:
         assert set(services.keys) == {None}
+
+
+@pytest.mark.parametrize("mode", ["agentvisor"], indirect=True)
+def test_workspace_files_survive_a_killed_pod(run, services):
+    services.kill_after_write = 5
+    with pytest.raises(Killed):
+        run(workspace_files=True)
+    assert run(epoch=2, workspace_files=True) == 0
+    assert len(services.writes) == BATCHES + 1
+    assert len(set(services.keys)) == BATCHES
+    assert services.writes[4] == services.writes[5]
+    assert all(w["records"][0]["summary"].startswith("mock-reply-") for w in services.writes)
 
 
 def test_finished_task_does_nothing_when_run_again(run, services):

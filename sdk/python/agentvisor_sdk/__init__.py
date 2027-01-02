@@ -1,4 +1,5 @@
 from agentvisor_sdk.errors import AgentStop, StaleOwner, UncertainToolCall
+from agentvisor_sdk.files import workspace
 from agentvisor_sdk.journal import JournaledChatModel, agentvisor_tool
 from agentvisor_sdk.log import log
 from agentvisor_sdk.mock_llm import MockChatModel
@@ -15,4 +16,5 @@ __all__ = [
     "log",
     "run_or_resume",
     "task_input",
+    "workspace",
 ]

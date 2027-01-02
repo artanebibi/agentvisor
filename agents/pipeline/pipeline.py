@@ -1,5 +1,6 @@
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import TypedDict
 
 import httpx
@@ -40,7 +41,11 @@ def build_graph(
     write_records: Callable,
     llm: BaseChatModel,
     checkpointer: BaseCheckpointSaver,
+    workspace: Callable[[], Path] | None = None,
 ):
+    def batch_file(state: PipelineState) -> Path:
+        return workspace() / f"batch-{state['batch']}.txt"
+
     def fetch(state: PipelineState) -> PipelineState:
         log("step", node="fetch", batch=state["batch"])
         return {"records": fetch_records(page=state["batch"], size=batch_size)}
@@ -48,12 +53,18 @@ def build_graph(
     def transform(state: PipelineState) -> PipelineState:
         log("step", node="transform", batch=state["batch"])
         reply = llm.invoke(f"Summarise these records in one sentence: {json.dumps(state['records'])}")
+        if workspace:
+            batch_file(state).write_text(str(reply.text), encoding="utf-8")
+            return {}
         return {"summary": str(reply.text)}
 
     def write(state: PipelineState) -> PipelineState:
         log("step", node="write", batch=state["batch"])
-        records = [{**record, "summary": state["summary"]} for record in state["records"]]
+        summary = batch_file(state).read_text(encoding="utf-8") if workspace else state["summary"]
+        records = [{**record, "summary": summary} for record in state["records"]]
         write_records(write_id=f"{task_id}/batch-{state['batch']}", records=records)
+        if workspace:
+            batch_file(state).unlink()
         return {"batch": state["batch"] + 1}
 
     def next_step(state: PipelineState) -> str:

@@ -57,6 +57,7 @@ func (r *AgentTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	switch task.Status.Phase {
 	case "":
 		return r.update(ctx, task, func() {
+			task.Status.TaskID = taskID(task)
 			task.Status.Epoch = 1
 			task.Status.PodName = podName(task, 1)
 			setPhase(task, v1alpha1.PhasePending, "PodPending", "creating the first pod")

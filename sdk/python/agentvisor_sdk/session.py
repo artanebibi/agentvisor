@@ -12,6 +12,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 from agentvisor_sdk.errors import StaleOwner
+from agentvisor_sdk.files import Workspace
 from agentvisor_sdk.log import log
 from agentvisor_sdk.schema import STALE_OWNER
 
@@ -22,6 +23,7 @@ ON CONFLICT (task_id) DO UPDATE
     WHERE current.epoch < EXCLUDED.epoch
 RETURNING epoch
 """
+REPLICATE = "INSERT INTO replicated_task (task_id) VALUES (%s) ON CONFLICT DO NOTHING"
 
 
 def open_pool(database_url: str, epoch: int) -> ConnectionPool:
@@ -46,19 +48,30 @@ class Position(NamedTuple):
 
 class Session:
     def __init__(
-        self, task_id: str, epoch: int, pod: str, pool: ConnectionPool, count: Callable[[str], None] = lambda name: None
+        self,
+        task_id: str,
+        epoch: int,
+        pod: str,
+        pool: ConnectionPool,
+        count: Callable[[str], None] = lambda name: None,
+        replicated: bool = False,
     ):
         self.task_id = task_id
         self.epoch = epoch
         self.pod = pod
         self.pool = pool
         self.count = count
+        self.replicated = replicated
+        self.workspace = Workspace(self)
         self._counts = collections.Counter()
         self._lock = threading.Lock()
 
     def claim(self) -> bool:
-        with self.pool.connection() as conn:
-            return conn.execute(CLAIM, (self.task_id, self.epoch, self.pod)).fetchone() is not None
+        with self.pool.connection() as conn, conn.transaction():
+            claimed = conn.execute(CLAIM, (self.task_id, self.epoch, self.pod)).fetchone() is not None
+            if claimed and self.replicated:
+                conn.execute(REPLICATE, (self.task_id,))
+            return claimed
 
     @contextmanager
     def fenced(self) -> Iterator[None]:
@@ -98,6 +111,7 @@ class FencedSaver(PostgresSaver):
         self.on_checkpoint = on_checkpoint
 
     def put(self, config, checkpoint, metadata, new_versions):
+        self.session.workspace.save()
         with self.session.fenced():
             saved = super().put(config, checkpoint, metadata, new_versions)
         if not config["configurable"].get("checkpoint_ns"):
@@ -105,6 +119,7 @@ class FencedSaver(PostgresSaver):
         return saved
 
     def put_writes(self, config, writes, task_id, task_path=""):
+        self.session.workspace.save()
         with self.session.fenced():
             super().put_writes(config, writes, task_id, task_path)
 

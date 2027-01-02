@@ -25,6 +25,9 @@ func podName(task *v1alpha1.AgentTask, epoch int64) string {
 }
 
 func taskID(task *v1alpha1.AgentTask) string {
+	if task.Status.TaskID != "" {
+		return task.Status.TaskID
+	}
 	return fmt.Sprintf("%s-%s", task.Name, task.UID)
 }
 

@@ -4,10 +4,9 @@ from langgraph.checkpoint.postgres import PostgresSaver
 from psycopg import Connection
 
 SETUP_LOCK = 4101
-VERSION = 1
 STALE_OWNER = "AV001"
 
-SCHEMA = f"""
+VERSION_1 = f"""
 CREATE TABLE task_owner (
     task_id    TEXT PRIMARY KEY,
     epoch      BIGINT NOT NULL,
@@ -86,6 +85,73 @@ CREATE TRIGGER agentvisor_fence BEFORE INSERT OR UPDATE OR DELETE ON llm_journal
     FOR EACH ROW EXECUTE FUNCTION agentvisor_fence_task();
 """
 
+VERSION_2 = """
+CREATE TABLE workspace_file (
+    task_id    TEXT NOT NULL,
+    path       TEXT NOT NULL,
+    epoch      BIGINT NOT NULL,
+    content    BYTEA NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, path)
+);
+
+CREATE TRIGGER agentvisor_fence BEFORE INSERT OR UPDATE OR DELETE ON workspace_file
+    FOR EACH ROW EXECUTE FUNCTION agentvisor_fence_task();
+
+CREATE TABLE replicated_task (
+    task_id  TEXT PRIMARY KEY,
+    last_seq BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE outbox (
+    task_id    TEXT NOT NULL,
+    seq        BIGINT NOT NULL,
+    epoch      BIGINT,
+    kind       TEXT NOT NULL,
+    deleted    BOOLEAN NOT NULL,
+    payload    JSON NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, seq)
+);
+
+CREATE FUNCTION agentvisor_next_seq(task TEXT) RETURNS BIGINT LANGUAGE sql AS $$
+    UPDATE replicated_task SET last_seq = last_seq + 1 WHERE task_id = task RETURNING last_seq;
+$$;
+
+CREATE FUNCTION agentvisor_outbox() RETURNS trigger LANGUAGE plpgsql SET bytea_output = 'hex' AS $$
+DECLARE
+    changed RECORD;
+    task    TEXT;
+    next    BIGINT;
+BEGIN
+    IF TG_OP = 'DELETE' THEN changed := OLD; ELSE changed := NEW; END IF;
+    IF TG_ARGV[1] = 'thread_id' THEN task := changed.thread_id; ELSE task := changed.task_id; END IF;
+    next := agentvisor_next_seq(task);
+    IF next IS NOT NULL THEN
+        INSERT INTO outbox (task_id, seq, epoch, kind, deleted, payload) VALUES (
+            task, next, nullif(current_setting('agentvisor.epoch', true), '')::bigint,
+            TG_ARGV[0], TG_OP = 'DELETE', row_to_json(changed)
+        );
+    END IF;
+    RETURN NULL;
+END $$;
+
+CREATE TRIGGER agentvisor_outbox AFTER INSERT OR UPDATE OR DELETE ON checkpoints
+    FOR EACH ROW EXECUTE FUNCTION agentvisor_outbox('checkpoint', 'thread_id');
+CREATE TRIGGER agentvisor_outbox AFTER INSERT OR UPDATE OR DELETE ON checkpoint_blobs
+    FOR EACH ROW EXECUTE FUNCTION agentvisor_outbox('blob', 'thread_id');
+CREATE TRIGGER agentvisor_outbox AFTER INSERT OR UPDATE OR DELETE ON checkpoint_writes
+    FOR EACH ROW EXECUTE FUNCTION agentvisor_outbox('checkpoint_write', 'thread_id');
+CREATE TRIGGER agentvisor_outbox AFTER INSERT OR UPDATE OR DELETE ON tool_journal
+    FOR EACH ROW EXECUTE FUNCTION agentvisor_outbox('tool_journal', 'task_id');
+CREATE TRIGGER agentvisor_outbox AFTER INSERT OR UPDATE OR DELETE ON llm_journal
+    FOR EACH ROW EXECUTE FUNCTION agentvisor_outbox('llm_journal', 'task_id');
+CREATE TRIGGER agentvisor_outbox AFTER INSERT OR UPDATE OR DELETE ON workspace_file
+    FOR EACH ROW EXECUTE FUNCTION agentvisor_outbox('workspace_file', 'task_id');
+"""
+
+MIGRATIONS = [VERSION_1, VERSION_2]
+
 
 def create_tables(conn: Connection) -> None:
     while not conn.execute("SELECT pg_try_advisory_lock(%s) AS ok", (SETUP_LOCK,)).fetchone()["ok"]:
@@ -93,9 +159,10 @@ def create_tables(conn: Connection) -> None:
     try:
         PostgresSaver(conn).setup()
         conn.execute("CREATE TABLE IF NOT EXISTS agentvisor_schema (version INT PRIMARY KEY)")
-        if conn.execute("SELECT 1 FROM agentvisor_schema WHERE version = %s", (VERSION,)).fetchone() is None:
+        done = conn.execute("SELECT coalesce(max(version), 0) AS version FROM agentvisor_schema").fetchone()["version"]
+        for version, statements in enumerate(MIGRATIONS[done:], done + 1):
             with conn.transaction():
-                conn.execute(SCHEMA, prepare=False)
-                conn.execute("INSERT INTO agentvisor_schema (version) VALUES (%s)", (VERSION,))
+                conn.execute(statements, prepare=False)
+                conn.execute("INSERT INTO agentvisor_schema (version) VALUES (%s)", (version,))
     finally:
         conn.execute("SELECT pg_advisory_unlock(%s)", (SETUP_LOCK,))

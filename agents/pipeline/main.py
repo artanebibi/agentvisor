@@ -3,7 +3,7 @@ import sys
 from functools import partial
 
 import httpx
-from agentvisor_sdk import JournaledChatModel, MockChatModel, agentvisor_tool, run_or_resume, task_input
+from agentvisor_sdk import JournaledChatModel, MockChatModel, agentvisor_tool, run_or_resume, task_input, workspace
 
 from baseline import run_plain
 from pipeline import Services, build_graph
@@ -36,6 +36,7 @@ def main() -> int:
             agentvisor_tool(idempotent=True)(services.fetch_records),
             agentvisor_tool(uses_idempotency_key=True)(services.write_records),
             JournaledChatModel(inner=llm),
+            workspace=workspace if settings.get("workspace_files") else None,
         )
         return run_or_resume(protected, {"batch": 0})
 

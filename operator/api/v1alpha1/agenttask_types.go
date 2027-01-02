@@ -75,6 +75,9 @@ type AgentCounts struct {
 
 type AgentTaskStatus struct {
 	// +optional
+	TaskID string `json:"taskId,omitempty"`
+
+	// +optional
 	Phase AgentTaskPhase `json:"phase,omitempty"`
 
 	// +optional
