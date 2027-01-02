@@ -5,6 +5,7 @@ from psycopg import Connection
 
 SETUP_LOCK = 4101
 STALE_OWNER = "AV001"
+LEASE_EXPIRED = "AV002"
 
 VERSION_1 = f"""
 CREATE TABLE task_owner (
@@ -175,7 +176,32 @@ CREATE TABLE replica (
 );
 """
 
-MIGRATIONS = [VERSION_1, VERSION_2, VERSION_3]
+VERSION_4 = f"""
+CREATE TABLE cluster_lease (
+    only_row    BOOLEAN PRIMARY KEY DEFAULT true CHECK (only_row),
+    cluster     TEXT NOT NULL,
+    valid_until TIMESTAMPTZ NOT NULL
+);
+
+CREATE OR REPLACE FUNCTION agentvisor_check_owner(task TEXT) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    current_epoch BIGINT;
+    writer_epoch  BIGINT := nullif(current_setting('agentvisor.epoch', true), '')::bigint;
+BEGIN
+    SELECT epoch INTO current_epoch FROM task_owner WHERE task_id = task FOR SHARE;
+    IF current_epoch IS NOT NULL AND current_epoch IS DISTINCT FROM writer_epoch THEN
+        RAISE EXCEPTION 'task % is owned by epoch %, not %', task, current_epoch, writer_epoch
+            USING ERRCODE = '{STALE_OWNER}';
+    END IF;
+    IF EXISTS (SELECT FROM replicated_task WHERE task_id = task)
+        AND NOT EXISTS (SELECT FROM cluster_lease WHERE valid_until > clock_timestamp()) THEN
+        RAISE EXCEPTION 'this cluster has no valid lease, so task % cannot write', task
+            USING ERRCODE = '{LEASE_EXPIRED}';
+    END IF;
+END $$;
+"""
+
+MIGRATIONS = [VERSION_1, VERSION_2, VERSION_3, VERSION_4]
 
 
 def create_tables(conn: Connection) -> None:

@@ -77,9 +77,12 @@ spec:
             httpGet: {path: /healthz, port: 8081}
           volumeMounts:
             - {name: certificates, mountPath: /peer, readOnly: true}
+            - {name: witness, mountPath: /witness, readOnly: true}
       volumes:
         - name: certificates
           secret: {secretName: agentvisor-peer-tls}
+        - name: witness
+          secret: {secretName: agentvisor-witness-tls}
 ---
 apiVersion: v1
 kind: Service

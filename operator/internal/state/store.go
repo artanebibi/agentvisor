@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -25,6 +27,8 @@ var tables = []table{
 	{"workspace_file", "workspace_file", "task_id", []string{"task_id", "path"}},
 }
 
+const leaseExpired = "AV002"
+
 var ErrNotSource = errors.New("another cluster owns the task")
 
 type GapError struct{ Applied *int64 }
@@ -34,6 +38,11 @@ func (e *GapError) Error() string {
 		return "there is no copy of the task yet"
 	}
 	return fmt.Sprintf("the copy has only reached row %d", *e.Applied)
+}
+
+func IsLeaseExpired(err error) bool {
+	var refused *pgconn.PgError
+	return errors.As(err, &refused) && refused.Code == leaseExpired
 }
 
 type Change struct {
@@ -99,6 +108,31 @@ func (s *Store) Register(ctx context.Context, task, definition string) error {
 			ON CONFLICT (task_id) DO UPDATE SET definition = EXCLUDED.definition, updated_at = now()
 			WHERE old.definition::text <> EXCLUDED.definition::text`, task, definition)
 		return err
+	})
+}
+
+func (s *Store) Now(ctx context.Context) (time.Time, error) {
+	var now time.Time
+	err := s.pool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now)
+	return now, err
+}
+
+func (s *Store) SetLease(ctx context.Context, cluster string, until time.Time) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO cluster_lease (cluster, valid_until) VALUES ($1, $2)
+		ON CONFLICT (only_row) DO UPDATE SET cluster = EXCLUDED.cluster, valid_until = EXCLUDED.valid_until`, cluster, until)
+	return err
+}
+
+func (s *Store) GiveUp(ctx context.Context, task, owner string, epoch int64) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO task_owner AS old (task_id, epoch, owner_pod) VALUES ($1, $2, $3)
+			ON CONFLICT (task_id) DO UPDATE SET epoch = EXCLUDED.epoch, owner_pod = EXCLUDED.owner_pod, claimed_at = now()
+				WHERE old.epoch < EXCLUDED.epoch`, task, epoch, "cluster "+owner); err != nil {
+			return err
+		}
+		return stopSending(ctx, tx, task)
 	})
 }
 

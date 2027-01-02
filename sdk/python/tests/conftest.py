@@ -4,8 +4,10 @@ from typing import TypedDict
 import psycopg
 import pytest
 from langgraph.graph import END, START, StateGraph
+from psycopg.rows import dict_row
 
 from agentvisor_sdk import run_or_resume
+from agentvisor_sdk.schema import create_tables
 from agentvisor_sdk.testing import postgres
 
 
@@ -44,12 +46,29 @@ def query(database_url):
 
 
 @pytest.fixture
+def lease(database_url):
+    with psycopg.connect(database_url, autocommit=True, row_factory=dict_row) as conn:
+        create_tables(conn)
+
+        def until(moment):
+            conn.execute(
+                "INSERT INTO cluster_lease (cluster, valid_until) VALUES ('here', %s::timestamptz)"
+                " ON CONFLICT (only_row) DO UPDATE SET valid_until = EXCLUDED.valid_until",
+                (moment,),
+            )
+
+        until("infinity")
+        yield until
+        until("infinity")
+
+
+@pytest.fixture
 def task_id(request):
     return request.node.name
 
 
 @pytest.fixture
-def run(monkeypatch, database_url, task_id):
+def run(monkeypatch, database_url, task_id, lease):
     def _run(build, epoch=1, port=0, replicated=False):
         monkeypatch.setenv("AGENTVISOR_REPLICATED", str(replicated).lower())
         monkeypatch.setenv("DATABASE_URL", database_url)

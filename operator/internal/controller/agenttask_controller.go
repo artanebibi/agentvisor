@@ -16,6 +16,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
@@ -32,6 +33,12 @@ const (
 	maxRestarts          = 5
 	firstRestartDelay    = 2 * time.Second
 )
+
+var ownershipChanged = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+	before, was := e.ObjectOld.(*v1alpha1.AgentTask)
+	after, is := e.ObjectNew.(*v1alpha1.AgentTask)
+	return was && is && before.Status.GrantedEpoch != after.Status.GrantedEpoch
+}}
 
 type AgentTaskReconciler struct {
 	client.Client
@@ -90,6 +97,11 @@ func (r *AgentTaskReconciler) follow(ctx context.Context, task *v1alpha1.AgentTa
 	err := r.Get(ctx, client.ObjectKey{Namespace: task.Namespace, Name: task.Status.PodName}, pod)
 	if apierrors.IsNotFound(err) {
 		if task.Status.Phase == v1alpha1.PhasePending || task.Status.Phase == v1alpha1.PhaseResuming {
+			if task.Spec.Replication != nil && task.Status.GrantedEpoch != task.Status.Epoch {
+				return r.update(ctx, task, func() {
+					setPhase(task, task.Status.Phase, "WaitingForOwnership", "waiting for agentvisor-sync to record this cluster as the owner")
+				})
+			}
 			return r.createPod(ctx, task)
 		}
 		return r.update(ctx, task, func() {
@@ -424,7 +436,7 @@ func finish(task *v1alpha1.AgentTask, pod *corev1.Pod) {
 func (r *AgentTaskReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.AgentTask{}, builder.WithPredicates(predicate.Or(
-			predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{},
+			predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, ownershipChanged,
 		))).
 		Owns(&corev1.Pod{}).
 		Watches(&corev1.Pod{}, countStaleWrites).

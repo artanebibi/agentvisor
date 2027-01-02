@@ -281,6 +281,9 @@ spec:
               epoch:
                 format: int64
                 type: integer
+              grantedEpoch:
+                format: int64
+                type: integer
               lastCheckpointStep:
                 format: int64
                 type: integer
@@ -293,6 +296,8 @@ spec:
                 format: int32
                 type: integer
               nodeName:
+                type: string
+              ownerCluster:
                 type: string
               phase:
                 enum:

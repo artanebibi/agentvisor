@@ -46,7 +46,10 @@ func open(t *testing.T, name string) side {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close(); pool.Close() })
-	return side{t, store, pool}
+	s := side{t, store, pool}
+	s.exec(`INSERT INTO cluster_lease (cluster, valid_until) VALUES ($1, 'infinity')
+		ON CONFLICT (only_row) DO UPDATE SET valid_until = EXCLUDED.valid_until`, name)
+	return s
 }
 
 func (s side) exec(sql string, args ...any) {
@@ -73,9 +76,15 @@ func (s side) claim(task string, epoch int) {
 
 func (s side) step(task string, epoch, step int) {
 	s.t.Helper()
+	if err := s.tryStep(task, epoch, step); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+func (s side) tryStep(task string, epoch, step int) error {
 	tx, err := s.pool.Begin(context.Background())
 	if err != nil {
-		s.t.Fatal(err)
+		return err
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	for _, statement := range []struct {
@@ -91,12 +100,10 @@ func (s side) step(task string, epoch, step int) {
 		{"DELETE FROM workspace_file WHERE task_id = $1 AND path = $2", []any{task, fmt.Sprintf("f%d", step-1)}},
 	} {
 		if _, err := tx.Exec(context.Background(), statement.sql, statement.args...); err != nil {
-			s.t.Fatal(err)
+			return err
 		}
 	}
-	if err := tx.Commit(context.Background()); err != nil {
-		s.t.Fatal(err)
-	}
+	return tx.Commit(context.Background())
 }
 
 func (s side) task(id string) state.Task {
@@ -308,6 +315,11 @@ func TestShippingWhileTheAgentWorks(t *testing.T) {
 		if step%50 == 0 {
 			steps := p.west.number("SELECT count(*) FROM llm_journal WHERE task_id = $1", task)
 			files := p.west.number("SELECT count(*) FROM checkpoints WHERE thread_id = $1", task)
+			reported := p.east.task(task)
+			reached, err := p.west.store.Applied(t.Context(), task)
+			if err != nil || (reached != nil && reported.Last-*reached > reported.Lag()) {
+				t.Fatalf("west reached %v of %d, but the reported lag is %d (%v)", reached, reported.Last, reported.Lag(), err)
+			}
 			if steps > int64(step) || files < steps {
 				t.Fatalf("west has %d steps and %d checkpoints after %d steps", steps, files, step)
 			}

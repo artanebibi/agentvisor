@@ -5,3 +5,5 @@ metadata:
   namespace: agentvisor
 spec:
   syncEndpoint: https://PEER-worker:30743
+  witness:
+    endpoint: https://agentvisor-witness:2379

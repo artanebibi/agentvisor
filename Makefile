@@ -20,11 +20,11 @@ else
 endif
 .SHELLFLAGS := -eu -o pipefail -c
 
-.PHONY: replicate sync clusters deploy-all peer-certs witness external pki stop-all start-all clean-all two-clusters help tools cluster stop start clean images mocks pod-kill drain crash node-loss spot e2e summary gemini-key gemini test test-sdk test-pipeline test-mocks test-operator operator-tools operator deploy postgres cert-manager monitoring grafana
+.PHONY: lease replicate sync clusters deploy-all peer-certs witness external pki stop-all start-all clean-all two-clusters help tools cluster stop start clean images mocks pod-kill drain crash node-loss spot e2e summary gemini-key gemini test test-sdk test-pipeline test-mocks test-operator operator-tools operator deploy postgres cert-manager monitoring grafana
 
 help:
 	@echo "targets: tools cluster stop start clean images mocks pod-kill drain crash node-loss spot e2e summary gemini-key gemini test operator deploy postgres cert-manager monitoring grafana"
-	@echo "two clusters: clusters deploy-all two-clusters replicate sync witness external stop-all start-all clean-all, and stop-east start-east stop-west start-west"
+	@echo "two clusters: clusters deploy-all two-clusters replicate lease sync witness external stop-all start-all clean-all, and stop-east start-east stop-west start-west"
 
 tools:
 	@bash tools.sh .tools/bin
@@ -108,6 +108,9 @@ clean-all:
 
 replicate:
 	uv run --no-project --python 3.12 test/e2e/replicate.py
+
+lease:
+	uv run --no-project --python 3.12 test/e2e/lease.py
 
 two-clusters:
 	uv run --no-project --python 3.12 test/e2e/two_clusters.py
@@ -207,7 +210,7 @@ operator-tools:
 	docker build -q -t agentvisor/operator-tools:dev operator/tools
 
 test-operator: operator-tools
-	bash operator/tools/test.sh
+	ETCD_IMAGE=$(ETCD_IMAGE) bash operator/tools/test.sh
 
 operator:
 	kubectl apply -k operator/config/default

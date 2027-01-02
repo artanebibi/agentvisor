@@ -37,7 +37,7 @@ def new_database(database_url, request):
 
 
 @pytest.fixture
-def session(database_url, task_id):
+def session(database_url, task_id, lease):
     with psycopg.connect(database_url, autocommit=True, row_factory=dict_row) as conn:
         create_tables(conn)
     pools = []
@@ -194,6 +194,6 @@ def test_database_from_phase_1_is_upgraded(new_database):
     new_database.execute("INSERT INTO task_owner (task_id, epoch, owner_pod) VALUES ('old', 3, 'pod')")
     for _ in range(2):
         create_tables(new_database)
-    assert [r["version"] for r in new_database.execute("SELECT version FROM agentvisor_schema ORDER BY 1")] == [1, 2, 3]
+    assert [r["version"] for r in new_database.execute("SELECT version FROM agentvisor_schema ORDER BY 1")] == [1, 2, 3, 4]
     assert new_database.execute("SELECT epoch FROM task_owner").fetchone()["epoch"] == 3
     assert new_database.execute("SELECT count(*) AS n FROM workspace_file").fetchone()["n"] == 0

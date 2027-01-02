@@ -23,11 +23,13 @@ import (
 	"github.com/artanebibi/agentvisor/operator/api/v1alpha1"
 	"github.com/artanebibi/agentvisor/operator/internal/replication"
 	"github.com/artanebibi/agentvisor/operator/internal/state"
+	"github.com/artanebibi/agentvisor/operator/internal/witness"
 )
 
 func main() {
 	listen := flag.String("listen", ":7443", "address for the peer cluster")
 	certs := flag.String("certs", "/peer", "folder with tls.crt, tls.key and ca.crt")
+	witnessCerts := flag.String("witness-certs", "/witness", "folder with the certificates for the witness")
 	namespace := flag.String("namespace", os.Getenv("NAMESPACE"), "namespace with the replicated tasks")
 	secret := flag.String("database-secret", "postgres-app", "secret that DATABASE_URL comes from")
 	key := flag.String("database-secret-key", "uri", "key in that secret")
@@ -71,11 +73,24 @@ func main() {
 	fail(err, "cannot create the manager")
 	peer := &replication.Peer{}
 	shipper := &replication.Shipper{Store: store}
-	fail((&replication.PeerReconciler{Client: mgr.GetClient(), Peer: peer, Shipper: shipper, Connect: connect}).SetupWithManager(mgr), "cannot watch the peer")
+	cluster, err := replication.ClusterName(*certs)
+	fail(err, "cannot read this cluster's name from its certificate")
+	keeper := &replication.Keeper{Store: store, Cluster: cluster}
+	openWitness := func(endpoint string) (*witness.Witness, error) {
+		config, err := replication.ClientTLS(*witnessCerts)
+		if err != nil {
+			return nil, err
+		}
+		return witness.Open(endpoint, config)
+	}
+	fail((&replication.PeerReconciler{
+		Client: mgr.GetClient(), Peer: peer, Shipper: shipper, Keeper: keeper, Connect: connect, Witness: openWitness,
+	}).SetupWithManager(mgr), "cannot watch the peer")
 	fail((&replication.TaskReconciler{
-		Client: mgr.GetClient(), Peer: peer, Store: store, DatabaseSecret: v1alpha1.SecretKeyRef{Name: *secret, Key: *key},
+		Client: mgr.GetClient(), Peer: peer, Store: store, Keeper: keeper, DatabaseSecret: v1alpha1.SecretKeyRef{Name: *secret, Key: *key},
 	}).SetupWithManager(mgr), "cannot watch the tasks")
 	fail(mgr.Add(shipper), "cannot start sending")
+	fail(mgr.Add(keeper), "cannot start renewing the lease")
 	server := &http.Server{
 		Addr:              *listen,
 		Handler:           replication.Handler(store, replication.CallerIs(peer.Name)),

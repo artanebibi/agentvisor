@@ -104,6 +104,12 @@ type AgentTaskStatus struct {
 	Moves int32 `json:"moves,omitempty"`
 
 	// +optional
+	OwnerCluster string `json:"ownerCluster,omitempty"`
+
+	// +optional
+	GrantedEpoch int64 `json:"grantedEpoch,omitempty"`
+
+	// +optional
 	ReplicatedSeq int64 `json:"replicatedSeq,omitempty"`
 
 	// +optional

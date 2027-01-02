@@ -48,7 +48,7 @@ Out of scope for Phase 2: switching model providers (Phase 3), switching framewo
    - `AgentMigration`, one planned move of one task.
 
    `AgentTask` gets a `replication` block.
-7. **Database access for the operator.** In Phase 1 the operator needs no database credentials. In Phase 2 it writes the cluster lease (see 3.4), so it gets the secret with the database address. All replicated tasks of a cluster use that one database, and `agentvisor-sync` refuses a task that names another.
+7. **Database access.** The operator still needs no database credentials. `agentvisor-sync` already has them, so it also holds the cluster lease (see 3.4). Agents therefore keep running while the operator restarts. All replicated tasks of a cluster use that one database, and `agentvisor-sync` refuses a task that names another.
 
 ### 3.2 Resources
 
@@ -61,10 +61,11 @@ spec:
   syncEndpoint: https://<west-sync-address>:7443
   witness:
     endpoint: https://<witness-address>:2379
-    tlsSecretRef: agentvisor-witness-tls
-  leaseTTLSeconds: 15
+    leaseTTLSeconds: 15
+    leaseMarginSeconds: 3
 status:
   reachable: true
+  leaseHeld: true
   lastAck: 2026-12-28T10:00:00Z
   replicationLagRows: 3
 ---
@@ -81,6 +82,7 @@ status:
   # ... Phase 1 fields ...
   taskId: pipeline-0001-6f1c...    # set once by the first cluster, copied to the peer
   ownerCluster: east
+  grantedEpoch: 1                  # the epoch the witness has recorded for this cluster
   replicatedSeq: 412               # last outbox row the peer has applied
 ---
 apiVersion: agents.agentvisor.dev/v1alpha1
@@ -128,12 +130,15 @@ Secrets the agent needs (for example the Gemini key) are never copied. A migrati
 - **The epoch becomes global for replicated tasks:** one counter per task across both clusters, kept in the witness. The local `task_owner` row from Phase 1 mirrors it. Tasks without `replication` behave exactly as in Phase 1 and never touch the witness.
 - **Ownership changes** only through an etcd compare-and-swap transaction: owner `(east, N)` becomes `(west, N+1)` only if the key still says `(east, N)`.
 - **Cluster lease:**
-  - Each operator renews its cluster lease. After each successful renewal it writes `lease_valid_until = renewal time + TTL - safety margin` into a one-row table in its own database. The renewal time is taken before the request is sent, not after the answer arrives.
-  - In the same transaction as every fenced write, a trigger checks `clock_timestamp() < lease_valid_until`. Postgres's `now()` is the time the transaction started, so a slow transaction could pass the check after the lease has ended. If the operator is dead, or the cluster is cut off from the witness, `lease_valid_until` stops moving forward. Local replicated tasks then stop writing and stop calling tools on their own, before the TTL runs out.
+  - Each `agentvisor-sync` renews its cluster lease five times per TTL. After each successful renewal it writes `valid_until = renewal time + TTL - safety margin` into the one-row table `cluster_lease` in its own database. The renewal time is read from that database's clock before the request is sent, so the clocks of the nodes do not matter.
+  - In the same transaction as every fenced write, a trigger checks `clock_timestamp() < valid_until`. Postgres's `now()` is the time the transaction started, so a slow transaction could pass the check after the lease has ended. If `agentvisor-sync` is dead, or the cluster is cut off from the witness, `valid_until` stops moving forward. Local replicated tasks then stop writing and stop calling tools on their own, before the TTL runs out. The agent waits and tries again: it continues when the lease is back, and stops if another cluster took the task.
+  - After a lease has run out, `agentvisor-sync` first takes a new lease, then gives up every task that the witness no longer assigns to it, and only then allows writes again.
   - The other cluster takes over only after the lease has expired in the witness **and** an extra safety margin has passed.
 
   Both clusters run on the same machine, so clock skew cannot be tested for real. This is stated as a limitation, and the margin is a configurable value.
-- **A restarting operator** cannot renew the lease either. If a restart takes longer than the TTL, replicated tasks stop until the lease is renewed. M3 measures how long a restart takes before the TTL is chosen.
+- **A restarting `agentvisor-sync`** cannot renew the lease either. If a restart takes longer than the TTL, replicated tasks wait until the lease is renewed. Measured in M3: with a TTL of 15 s and a margin of 3 s, a restart left at least 7 s of the lease.
+- **Before every new pod** of a replicated task, the operator waits until `agentvisor-sync` has recorded the new epoch in the witness (`status.grantedEpoch`).
+- **Open point for M4 and M6:** the owner key stays in the witness when a replicated AgentTask finishes or is deleted. A takeover must not start such a task again.
 - **Fencing token at the external service:** every tool call that supports it sends the epoch as a fencing token (header `X-Fencing-Token`). The demo `dest-api` rejects any token lower than the highest it has seen. This is the classic pattern from Kleppmann, chapter 8. It covers the last edge case: a process that froze for longer than the lease and then wakes up.
 
 ### 3.5 Planned move: AgentMigration state machine
@@ -237,11 +242,11 @@ agentvisor/
 
 ### M3. Witness ownership and cluster lease fencing
 - Global epoch and owner keys, compare-and-swap.
-- Cluster lease renewal, `lease_valid_until` in each database, and the lease check in the helper library's fenced writes.
+- Cluster lease renewal, `cluster_lease` in each database, and the lease check in the helper library's fenced writes.
 
 **Done when:**
 - when two clients race on the same compare-and-swap, only one wins;
-- with east's operator stopped, east's replicated tasks stop writing before the lease TTL ends;
+- with east's `agentvisor-sync` stopped, east's replicated tasks stop writing before the lease TTL ends;
 - Phase 1 tasks without `replication` are unaffected.
 
 ### M4. Planned move

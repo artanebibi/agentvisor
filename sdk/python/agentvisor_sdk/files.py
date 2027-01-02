@@ -56,11 +56,15 @@ class Workspace:
             removed = [(self._session.task_id, name) for name in self._saved if name not in found]
             if not changed and not removed:
                 return
-            with self._session.fenced(), self._session.pool.connection() as conn, conn.transaction():
-                for params in changed:
-                    conn.execute(SAVE, params)
-                for params in removed:
-                    conn.execute(REMOVE, params)
+
+            def write():
+                with self._session.pool.connection() as conn, conn.transaction():
+                    for params in changed:
+                        conn.execute(SAVE, params)
+                    for params in removed:
+                        conn.execute(REMOVE, params)
+
+            self._session.fenced(write)
             self._saved = found
 
     def _files(self) -> list[Path]:

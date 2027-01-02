@@ -1,8 +1,8 @@
 import collections
 import threading
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from typing import NamedTuple
+import time
+from collections.abc import Callable
+from typing import Any, NamedTuple
 
 import psycopg
 from langgraph.checkpoint.postgres import PostgresSaver
@@ -14,7 +14,7 @@ from psycopg_pool import ConnectionPool
 from agentvisor_sdk.errors import StaleOwner
 from agentvisor_sdk.files import Workspace
 from agentvisor_sdk.log import log
-from agentvisor_sdk.schema import STALE_OWNER
+from agentvisor_sdk.schema import LEASE_EXPIRED, STALE_OWNER
 
 CLAIM = """
 INSERT INTO task_owner AS current (task_id, epoch, owner_pod) VALUES (%s, %s, %s)
@@ -23,6 +23,7 @@ ON CONFLICT (task_id) DO UPDATE
     WHERE current.epoch < EXCLUDED.epoch
 RETURNING epoch
 """
+LEASE_RETRY_SECONDS = 0.5
 REPLICATE = "INSERT INTO replicated_task (task_id) VALUES (%s) ON CONFLICT DO NOTHING"
 
 
@@ -73,24 +74,37 @@ class Session:
                 conn.execute(REPLICATE, (self.task_id,))
             return claimed
 
-    @contextmanager
-    def fenced(self) -> Iterator[None]:
-        try:
-            yield
-        except psycopg.Error as error:
-            if error.sqlstate != STALE_OWNER:
-                raise
-            self.count("stale_writes_rejected")
-            log("stale_write_rejected", task_id=self.task_id, epoch=self.epoch)
-            raise StaleOwner(str(error)) from error
+    def fenced(self, write: Callable[[], Any]) -> Any:
+        waiting = False
+        while True:
+            try:
+                result = write()
+            except psycopg.Error as error:
+                if error.sqlstate == STALE_OWNER:
+                    self.count("stale_writes_rejected")
+                    log("stale_write_rejected", task_id=self.task_id, epoch=self.epoch)
+                    raise StaleOwner(str(error)) from error
+                if error.sqlstate != LEASE_EXPIRED:
+                    raise
+                if not waiting:
+                    log("waiting_for_cluster_lease", task_id=self.task_id, epoch=self.epoch)
+                waiting = True
+                time.sleep(LEASE_RETRY_SECONDS)
+                continue
+            if waiting:
+                log("cluster_lease_is_back", task_id=self.task_id, epoch=self.epoch)
+            return result
 
     def read(self, query: str, params: tuple) -> dict | None:
         with self.pool.connection() as conn:
             return conn.execute(query, params).fetchone()
 
     def write(self, query: str, params: tuple) -> None:
-        with self.fenced(), self.pool.connection() as conn:
-            conn.execute(query, params)
+        def run():
+            with self.pool.connection() as conn:
+                conn.execute(query, params)
+
+        self.fenced(run)
 
     def position(self) -> Position:
         metadata = get_config()["metadata"]
@@ -112,20 +126,20 @@ class FencedSaver(PostgresSaver):
 
     def put(self, config, checkpoint, metadata, new_versions):
         self.session.workspace.save()
-        with self.session.fenced():
-            saved = super().put(config, checkpoint, metadata, new_versions)
+        put = super().put
+        saved = self.session.fenced(lambda: put(config, checkpoint, metadata, new_versions))
         if not config["configurable"].get("checkpoint_ns"):
             self.on_checkpoint(metadata["step"])
         return saved
 
     def put_writes(self, config, writes, task_id, task_path=""):
         self.session.workspace.save()
-        with self.session.fenced():
-            super().put_writes(config, writes, task_id, task_path)
+        put_writes = super().put_writes
+        self.session.fenced(lambda: put_writes(config, writes, task_id, task_path))
 
     def delete_thread(self, thread_id):
-        with self.session.fenced():
-            super().delete_thread(thread_id)
+        delete_thread = super().delete_thread
+        self.session.fenced(lambda: delete_thread(thread_id))
 
 
 _current: Session | None = None

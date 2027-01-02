@@ -18,6 +18,9 @@ spec:
     - jsonPath: .status.reachable
       name: Reachable
       type: boolean
+    - jsonPath: .status.leaseHeld
+      name: Lease
+      type: boolean
     - jsonPath: .status.replicationLagRows
       name: Lag
       type: integer
@@ -50,14 +53,39 @@ spec:
               syncEndpoint:
                 pattern: ^https://
                 type: string
+              witness:
+                properties:
+                  endpoint:
+                    pattern: ^https://
+                    type: string
+                  leaseMarginSeconds:
+                    default: 3
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  leaseTTLSeconds:
+                    default: 15
+                    format: int32
+                    maximum: 600
+                    minimum: 5
+                    type: integer
+                required:
+                - endpoint
+                type: object
+                x-kubernetes-validations:
+                - message: leaseMarginSeconds can be at most half of leaseTTLSeconds
+                  rule: self.leaseMarginSeconds * 2 <= self.leaseTTLSeconds
             required:
             - syncEndpoint
+            - witness
             type: object
           status:
             properties:
               lastAck:
                 format: date-time
                 type: string
+              leaseHeld:
+                type: boolean
               message:
                 type: string
               reachable:

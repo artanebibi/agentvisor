@@ -8,7 +8,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 )
+
+const pingInterval = 5 * time.Second
 
 func load(dir string) (*tls.Certificate, *x509.CertPool, error) {
 	pair, err := tls.LoadX509KeyPair(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"))
@@ -45,22 +48,45 @@ func ServerTLS(dir string) *tls.Config {
 	}
 }
 
-func NewClient(endpoint, peer, dir string) (*Client, error) {
-	pair, pool, err := load(dir)
+func ClientTLS(dir string) (*tls.Config, error) {
+	_, pool, err := load(dir)
 	if err != nil {
 		return nil, err
 	}
-	config := &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{*pair},
-		RootCAs:      pool,
-		VerifyConnection: func(state tls.ConnectionState) error {
-			return isPeer(state.PeerCertificates, peer)
+	return &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		RootCAs:    pool,
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			pair, _, err := load(dir)
+			return pair, err
 		},
+	}, nil
+}
+
+func ClusterName(dir string) (string, error) {
+	pair, _, err := load(dir)
+	if err != nil {
+		return "", err
 	}
-	return &Client{Endpoint: endpoint, HTTP: &http.Client{
-		Transport: &http.Transport{TLSClientConfig: config, ForceAttemptHTTP2: true},
-	}}, nil
+	certificate, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return "", err
+	}
+	return certificate.Subject.CommonName, nil
+}
+
+func NewClient(endpoint, peer, dir string) (*Client, error) {
+	config, err := ClientTLS(dir)
+	if err != nil {
+		return nil, err
+	}
+	config.VerifyConnection = func(state tls.ConnectionState) error {
+		return isPeer(state.PeerCertificates, peer)
+	}
+	return &Client{Endpoint: endpoint, HTTP: &http.Client{Transport: &http.Transport{
+		TLSClientConfig: config, ForceAttemptHTTP2: true, IdleConnTimeout: time.Minute,
+		HTTP2: &http.HTTP2Config{SendPingTimeout: pingInterval, PingTimeout: pingInterval},
+	}}}, nil
 }
 
 func CallerIs(peer func() string) func(*http.Request) (string, error) {
